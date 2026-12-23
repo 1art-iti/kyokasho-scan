@@ -1,0 +1,33 @@
+<!doctype html><meta charset="utf-8"><title>PDFと文字認識のテスト</title><pre id="log">準備中</pre>
+<script type="module">
+import { photo } from './synth.js';
+import { toPaperness, detectQuad, splitSpread, traceCurves } from '../docs/js/detect.js';
+import { warpPage, enhance } from '../docs/js/enhance.js';
+import { buildPdf, readOwnPdf } from '../docs/js/pdf.js';
+import { recognize } from '../docs/js/ocr.js';
+const small = (cv, long) => { const k = long / Math.max(cv.width, cv.height), w = Math.round(cv.width * k), h = Math.round(cv.height * k); const c = new OffscreenCanvas(w, h), g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(cv, 0, 0, w, h); return { g: toPaperness(g.getImageData(0, 0, w, h).data, w, h), w, h }; };
+const lev = (a, b) => { let p = Array.from({ length: b.length + 1 }, (_, i) => i); for (let i = 1; i <= a.length; i++) { const c = [i]; for (let j = 1; j <= b.length; j++) c[j] = Math.min(p[j] + 1, c[j - 1] + 1, p[j - 1] + (a[i - 1] !== b[j - 1])); p = c; } return p[b.length]; };
+window.go = async (seed, W = 4032, H = 3024) => {
+  const ph = photo({ seed, W, H, noise: 6, color: seed % 2 === 0 }), s = small(ph.canvas, 512), m = small(ph.canvas, 1000);
+  const det = detectQuad(s.g, s.w, s.h, true), sp = splitSpread(m.g, m.w, m.h, det.quad);
+  const full = ph.canvas.getContext('2d').getImageData(0, 0, W, H), pages = [], rep = [];
+  for (const [i, q] of sp.quads.entries()) {
+    const c = traceCurves(m.g, m.w, m.h, q);
+    let t = performance.now(); const img = warpPage(full, q, { top: c.top.off, bottom: c.bottom.off }, 2200); const t1 = performance.now() - t;
+    t = performance.now(); const inf = enhance(img, 'auto'); const t2 = performance.now() - t;
+    const cv = new OffscreenCanvas(img.width, img.height); cv.getContext('2d').putImageData(new ImageData(img.data, img.width, img.height), 0, 0);
+    const blob = await cv.convertToBlob({ type: 'image/jpeg', quality: 0.8 });
+    t = performance.now(); const lines = await recognize(blob, img.width, img.height); const t3 = performance.now() - t;
+    const norm = (x) => x.replace(/[\s　]/g, ''), truth = norm(ph.refs[i].lines.join('')), got = norm(lines.map((l) => l.t).join(''));
+    rep.push({ size: [img.width, img.height], kb: blob.size >> 10, color: inf.color, sharp: inf.sharp, warpMs: t1 | 0, enhMs: t2 | 0, ocrMs: t3 | 0, 誤り率: +(lev(truth, got) / truth.length).toFixed(3), sample: lines.slice(0, 4).map((l) => l.t) });
+    pages.push({ blob, lines, meta: { no: 20 + i, color: inf.color } });
+  }
+  const pdf = await buildPdf({ title: 'テスト力学 第1章', startNo: 20, pages, outline: [{ title: '第1章 運動', index: 0 }], meta: { bookId: 'b1', bookTitle: 'テスト力学', chapterId: 'c1', chapterTitle: '第1章', startNo: 20 } });
+  const back = await readOwnPdf(pdf);
+  const same = back && await Promise.all(back.pages.map(async (p, i) => { const a = new Uint8Array(await p.blob.arrayBuffer()), b = new Uint8Array(await pages[i].blob.arrayBuffer()); return a.length === b.length && a.every((v, k) => v === b[k]) && JSON.stringify(p.lines) === JSON.stringify(pages[i].lines); }));
+  window.pdf = pdf;
+  return { rep, pdfKB: pdf.size >> 10, roundtrip: same, meta: back && { ...back, pages: back.pages.length } };
+};
+window.pdfB64 = async () => { const b = new Uint8Array(await window.pdf.arrayBuffer()); let s = ''; for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode(...b.subarray(i, i + 32768)); return btoa(s); };
+document.getElementById('log').textContent = '準備完了'; window.ready = true;
+</script>

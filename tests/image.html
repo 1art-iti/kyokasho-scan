@@ -1,0 +1,45 @@
+<!doctype html><meta charset="utf-8"><title>画像処理テスト</title>
+<style>body{font:14px sans-serif;margin:12px}canvas{max-width:32%;margin:3px;border:1px solid #999;vertical-align:top}pre{white-space:pre-wrap}</style>
+<pre id="log">読み込み中</pre><div id="view"></div>
+<script type="module">
+import { photo } from './synth.js';
+import { toPaperness, detectQuad, splitSpread, traceCurves } from '../docs/js/detect.js';
+import { warpPage, enhance } from '../docs/js/enhance.js';
+const log = document.getElementById('log'), view = document.getElementById('view');
+const small = (cv, long) => { const k = long / Math.max(cv.width, cv.height), w = Math.round(cv.width * k), h = Math.round(cv.height * k); const c = new OffscreenCanvas(w, h), g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(cv, 0, 0, w, h); return { g: toPaperness(g.getImageData(0, 0, w, h).data, w, h), w, h }; };
+const err = (q, t) => q ? Math.max(...q.map((p, i) => Math.hypot(p.x - t[i].x, p.y - t[i].y))) : 9;
+const show = (cv, cap) => { const c = document.createElement('canvas'); c.width = cv.width; c.height = cv.height; c.getContext('2d').drawImage(cv, 0, 0); c.title = cap; view.append(c); return c; };
+function ncc(img, ref) { // 元のページとの一致度（1 が完全一致）
+  const W = 300, H = 424, a = new OffscreenCanvas(W, H), b = new OffscreenCanvas(W, H);
+  const c = new OffscreenCanvas(img.width, img.height); c.getContext('2d').putImageData(new ImageData(img.data, img.width, img.height), 0, 0);
+  const ga = a.getContext('2d'), gb = b.getContext('2d'); ga.imageSmoothingQuality = gb.imageSmoothingQuality = 'high';
+  ga.drawImage(c, 0, 0, W, H); gb.drawImage(ref, 0, 0, W, H);
+  const x = ga.getImageData(0, 0, W, H).data, y = gb.getImageData(0, 0, W, H).data; let sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0; const n = W * H;
+  for (let i = 0; i < n * 4; i += 4) { const p = x[i + 1], q = y[i + 1]; sx += p; sy += q; sxx += p * p; syy += q * q; sxy += p * q; }
+  return (n * sxy - sx * sy) / Math.sqrt((n * sxx - sx * sx) * (n * syy - sy * sy));
+}
+window.runCase = (o, draw) => {
+  const ph = photo(o), spread = o.spread !== false;
+  const s = small(ph.canvas, 512), t0 = performance.now(), det = detectQuad(s.g, s.w, s.h, spread), ms = performance.now() - t0;
+  const truth = spread ? ph.outer : ph.right;
+  const r = { seed: o.seed, desk: o.desk ?? 'wood', err: +(err(det.quad, truth) * 100).toFixed(2), score: +det.score.toFixed(2), ms: Math.round(ms) };
+  if (det.quad) {
+    const m = small(ph.canvas, 1000);
+    const sp = spread ? splitSpread(m.g, m.w, m.h, det.quad) : { quads: [det.quad], found: true };
+    r.gutter = sp.found; if (spread) r.gutterErr = +(Math.max(Math.abs(sp.quads[0][1].x - ph.left[1].x), Math.abs(sp.quads[0][2].x - ph.left[2].x)) * 100).toFixed(2);
+    const full = ph.canvas.getContext('2d').getImageData(0, 0, ph.canvas.width, ph.canvas.height);
+    r.match = []; r.info = [];
+    sp.quads.forEach((q, i) => {
+      const cur = traceCurves(m.g, m.w, m.h, q);
+      const cs = { top: cur.top.off, bottom: cur.bottom.off };
+      const flat = warpPage(full, q, null, 1500), img = warpPage(full, q, cs, 1500), ref = ph.refs[spread ? i : 1].canvas;
+      const inf = enhance(img, o.mode ?? 'auto');
+      r.match.push(+ncc(flat, ref).toFixed(3) + '→' + ncc(img, ref).toFixed(3)); r.info.push(`${cur.top.ok ? '上' : '-'}${cur.bottom.ok ? '下' : '-'} ${inf.color ? '色' : '白黒'} ${inf.sharp}`);
+      if (draw) { const c = new OffscreenCanvas(img.width, img.height); c.getContext('2d').putImageData(new ImageData(img.data, img.width, img.height), 0, 0); show(c, 'p' + i); }
+    });
+    if (draw) { const c = show(ph.canvas, 'photo'), g = c.getContext('2d'); g.lineWidth = 6; const pol = (q, col) => { g.strokeStyle = col; g.beginPath(); q.forEach((p, i) => g[i ? 'lineTo' : 'moveTo'](p.x * c.width, p.y * c.height)); g.closePath(); g.stroke(); }; pol(det.quad, 'red'); sp.quads.forEach((q) => pol(q, 'lime')); view.prepend(c); }
+  } else if (draw) show(ph.canvas, 'photo');
+  return r;
+};
+log.textContent = '準備完了'; window.ready = true;
+</script>

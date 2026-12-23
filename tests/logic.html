@@ -1,0 +1,171 @@
+<!doctype html><html lang="ja"><meta charset="utf-8"><title>自動テスト</title><style>body{font:15px sans-serif;margin:16px}.ng{color:#c00;font-weight:700}</style><h1>自動テスト</h1><p>注意：このページを開くと、この場所（localhost:8766）のテスト用データは消えます。</p><ol id="out"></ol>
+<script type="module">
+import { D, put } from './fakedrive.js';
+import { photo } from './synth.js';
+import { wipe, get, kvGet } from '../docs/js/db.js';
+import * as store from '../docs/js/store.js';
+import * as drive from '../docs/js/drive.js';
+import { syncNow, fetchChapter, resolveConflict, unsavedCount, saveAgain, trashRemote, chapterPdf } from '../docs/js/sync.js';
+import { kick, work } from '../docs/js/pipeline.js';
+import { splitPages, buildPrompt, TARGETS } from '../docs/js/ai.js';
+import { readOwnPdf, buildPdf } from '../docs/js/pdf.js';
+const out = document.getElementById('out'), res = { ok: 0, ng: [] };
+const ok = (name, v, info = '') => { v ? res.ok++ : res.ng.push(`${name} ${info}`); const li = document.createElement('li'); li.textContent = `${v ? '合格' : '不合格'}：${name} ${v ? '' : info}`; if (!v) li.className = 'ng'; out.append(li); };
+const eq = (name, a, b) => ok(name, JSON.stringify(a) === JSON.stringify(b), `実際=${JSON.stringify(a)} 期待=${JSON.stringify(b)}`);
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (f, ms = 40000) => { const t = Date.now(); while (Date.now() - t < ms) { if (await f()) return true; await wait(100); } return false; };
+const throws = async (f) => { try { await f(); return null; } catch (e) { return e; } };
+const jpg = async (seed, o = {}) => photo({ seed, W: 1200, H: 900, ...o }).canvas.convertToBlob({ type: 'image/jpeg', quality: 0.9 });
+const ids = async (c) => (await store.listPages(c)).map((p) => p.id);
+const token = (v = 'good') => localStorage.setItem('kyokasho.token', JSON.stringify({ value: v, exp: Date.now() + 3e6 }));
+const F = (k) => [...D.files.values()].filter((f) => f.appProperties?.k === k && !f.trashed);
+
+async function main() {
+  await wipe(); sessionStorage.clear(); localStorage.clear();
+  await store.setSettings({ autoOcr: false, autoSave: false, quality: 'light', clientId: '123456789012-abcdefghijklmnop.apps.googleusercontent.com' });
+
+  // ---- 本・章・ページ ----
+  const b = await store.addBook({ title: 'テスト/力学', color: 2, binding: 'ltr' });
+  const c1 = await store.addChapter(b.id, '第1章', 10);
+  for (const s of [1, 2, 3]) await store.addPhoto(c1.id, await jpg(s), { spread: true });
+  kick();
+  ok('見開き3枚が6ページになる', await until(async () => (await store.listPages(c1.id)).filter((p) => p.status === 'ready').length === 6));
+  let P = await store.listPages(c1.id);
+  eq('左ページが先になる（横書き）', P.map((p) => p.side), [0, 1, 0, 1, 0, 1]);
+  eq('ページ数の記録', (await store.getChapter(c1.id)).pageCount, 6);
+  const rtl = await store.addBook({ title: '国語', color: 1, binding: 'rtl' }), rc = await store.addChapter(rtl.id, '一');
+  await store.addPhoto(rc.id, await jpg(1), { spread: true }); kick();
+  await until(async () => (await store.listPages(rc.id)).filter((p) => p.status === 'ready').length === 2);
+  eq('右ページが先になる（縦書き）', (await store.listPages(rc.id)).map((p) => p.side), [1, 0]);
+  await store.addPhoto(rc.id, new Blob(['壊れた画像'], { type: 'image/jpeg' }), { spread: false }); kick();
+  ok('壊れた画像は、止まらずにエラー表示になる', await until(async () => (await store.listPages(rc.id)).some((p) => p.status === 'error')));
+
+  const a = P.map((p) => p.id);
+  await store.movePages([a[5]], c1.id, a[0]);
+  eq('並べ替え', await ids(c1.id), [a[5], a[0], a[1], a[2], a[3], a[4]]);
+  await store.movePages([a[5]], c1.id, null);
+  eq('最後へ戻す', await ids(c1.id), a);
+  const saved = await store.deletePages(c1.id, [a[0], a[1]]);
+  ok('2ページとも消すと元の写真も消える', !(await store.getBlob(`s:${P[0].srcId}`)));
+  await store.restorePages(saved);
+  eq('「元に戻す」で順番も戻る', await ids(c1.id), a);
+  ok('「元に戻す」で写真も戻る', !!(await store.getBlob(`s:${P[0].srcId}`)) && !!(await store.getBlob(`o:${a[0]}`)));
+  await store.deletePages(c1.id, [a[1]]);
+  ok('片側だけ消したときは元の写真を残す', !!(await store.getBlob(`s:${P[0].srcId}`)));
+  const c2 = await store.splitChapter(c1.id, a[3], '第2章');
+  eq('章を分ける（前半）', await ids(c1.id), [a[0], a[2]]);
+  eq('章を分ける（後半）', await ids(c2.id), [a[3], a[4], a[5]]);
+  eq('分けた章の開始ページ番号', [c2.startNo, c2.order], [12, 2]);
+  ok('最初のページでは分けられない', !!(await throws(() => store.splitChapter(c1.id, a[0], 'x'))));
+  await store.reprocessSource(a[4], false); kick();
+  await until(async () => (await store.listPages(c2.id)).every((p) => p.status === 'ready'));
+  eq('見開きを1ページとして切り直す', (await store.listPages(c2.id)).length, 2);
+
+  // ---- ログインの受け取り ----
+  const flow = (o = {}) => localStorage.setItem('kyokasho.login', JSON.stringify({ state: 'S1', hash: '#/settings', action: 'sync', at: Date.now(), ...o }));
+  const ret = (h) => { history.replaceState(null, '', location.pathname + h); return drive.finishLogin(); };
+  const scope = encodeURIComponent('https://www.googleapis.com/auth/drive.file');
+  flow(); eq('合言葉が違う返事は受け取らない', [ret(`#state=EVIL&access_token=x&expires_in=3600&scope=${scope}`).ok, drive.hasToken(), location.hash], [false, false, '#/settings']);
+  eq('自分が始めていないログインは受け取らない', [ret(`#state=S1&access_token=x&expires_in=3600&scope=${scope}`).ok, drive.hasToken()], [false, false]);
+  flow(); eq('許可のチェックがないときは知らせる', [ret('#state=S1&access_token=x&expires_in=3600&scope=openid').ok, drive.hasToken()], [false, false]);
+  flow({ hash: '#/x?<script>' }); ret(`#state=S1&error=access_denied`); eq('変な戻り先は使わない', location.hash, '#/');
+  flow(); eq('正しい返事で接続できる', [ret(`#state=S1&access_token=good&token_type=Bearer&expires_in=3600&scope=${scope}`).ok, drive.hasToken()], [true, true]);
+  ok('アドレス欄に鍵が残らない', !location.href.includes('good'));
+  history.replaceState(null, '', location.pathname);
+
+  localStorage.setItem('kyokasho.token', JSON.stringify({ value: 'good', exp: Date.now() - 1 }));
+  eq('期限が切れた鍵は使わず、すぐ消す', [drive.hasToken(), localStorage.getItem('kyokasho.token')], [false, null]); token();
+
+  // ---- 保存 ----
+  await store.deleteBook(rtl.id);
+  await syncNow();
+  eq('フォルダとPDFができる', [F('root').length, F('book').length, F('chapter').map((f) => f.name).sort()], [1, 1, ['01_第1章.pdf', '02_第2章.pdf']]);
+  eq('本の名前の「/」は安全な文字に変わる', F('book')[0].name, 'テスト_力学');
+  eq('すべて保存済みになる', await unsavedCount(), 0);
+  let n = D.log.length; await syncNow();
+  eq('変更がなければ何も送らない', D.log.slice(n).filter((l) => !l.startsWith('GET')).length, 0);
+  eq('端末の本の名前は「/」のまま', (await store.getBook(b.id)).title, 'テスト/力学');
+  const f1 = () => F('chapter').find((f) => f.appProperties.id === c1.id);
+  const pdf = await readOwnPdf(f1().blob);
+  eq('ドライブのPDFの中身', [pdf.pages.length, pdf.startNo, pdf.chapterId === c1.id], [2, 10, true]);
+  await store.updateChapter(c1.id, { title: '第1章 運動' });
+  n = D.log.length; await syncNow();
+  eq('名前の変更だけならPDFを送り直さない', [f1().name, D.log.slice(n).some((l) => l.includes('送信開始'))], ['01_第1章 運動.pdf', false]);
+  const v = f1().versions;
+  await store.deletePages(c1.id, [a[2]]); await syncNow();
+  eq('変更したら同じファイルを上書きする', [F('chapter').length, f1().versions > v, (await readOwnPdf(f1().blob)).pages.length], [2, true, 1]);
+
+  // ---- 通信の失敗 ----
+  await store.addPhoto(c1.id, await jpg(4), { spread: true }); kick();
+  await until(async () => (await store.listPages(c1.id)).every((p) => p.status === 'ready'));
+  D.fail = [{ match: /^PUT .*session/, times: 2, status: 0 }];
+  await syncNow();
+  eq('送信中に電波が切れても、つながれば続きから送れる', [await unsavedCount(), (await readOwnPdf(f1().blob)).pages.length], [0, 3]);
+  await store.updateChapter(c1.id, { startNo: 20 });
+  D.fail = [{ match: /./, times: 3, status: 503 }];
+  await syncNow(); eq('Google側の一時的な不調は自動でやり直す', await unsavedCount(), 0);
+  await store.updateChapter(c1.id, { startNo: 21 });
+  D.fail = [{ match: /^PATCH .*upload/, times: 1, status: 403, reason: 'storageQuotaExceeded' }];
+  let e = await throws(() => syncNow());
+  ok('ドライブが満杯のときは、理由がわかる', e?.message.includes('空き容量')); eq('失敗した章は未保存のまま残る', await unsavedCount(), 1);
+  token('expired'); e = await throws(() => syncNow());
+  eq('期限切れなら接続し直しを求める', [e?.name, drive.hasToken(), await unsavedCount()], ['NeedLogin', false, 1]);
+  token(); await syncNow(); eq('接続し直すと保存される', await unsavedCount(), 0);
+
+  // ---- 別の端末 ----
+  await wipe();
+  await syncNow();
+  const list = await store.listChapters();
+  eq('新しい端末でも本棚が戻る', [(await store.listBooks()).map((x) => [x.title, x.color]), list.map((c) => [c.title, c.remoteOnly, c.pageCount])], [[['テスト_力学', 2]], [['第1章 運動', true, 3], ['第2章', true, 2]]]);
+  await fetchChapter(c1.id);
+  let c = await store.getChapter(c1.id);
+  eq('取り寄せると端末で読める', [c.remoteOnly, c.dirty, c.startNo, (await store.listPages(c1.id)).length], [false, false, 21, 3]);
+  n = D.log.length; await syncNow(); eq('取り寄せただけで送り返さない', D.log.slice(n).filter((l) => !l.startsWith('GET')).length, 0);
+  // 別の端末がドライブを更新した
+  const edit = async (pages) => { const f = f1(), o = await readOwnPdf(f.blob); await put(f, await buildPdf({ title: 'x', startNo: 21, pages: o.pages.slice(0, pages), meta: { bookId: b.id, chapterId: c1.id, bookTitle: '', chapterTitle: '', startNo: 21 } })); };
+  await edit(2); await syncNow(); c = await store.getChapter(c1.id);
+  eq('ドライブの新しい版に気づく（勝手には変えない）', [c.remoteNewer, c.conflict, (await store.listPages(c1.id)).length], [true, undefined, 3].map((x) => (x === undefined ? c.conflict : x)));
+  await store.deletePages(c1.id, [(await ids(c1.id))[0]]); const before = f1().sha; await syncNow(); c = await store.getChapter(c1.id);
+  eq('両方で変わっていたら、上書きせずに確認を求める', [c.conflict, f1().sha === before], [true, true]);
+  await resolveConflict(c1.id, 'local'); await syncNow();
+  eq('「この端末」を選ぶと上書きされる', [f1().sha !== before, (await store.getChapter(c1.id)).conflict, await unsavedCount()], [true, false, 0]);
+  await edit(1); await store.deletePages(c1.id, [(await ids(c1.id))[0]]); await syncNow(); await resolveConflict(c1.id, 'drive');
+  eq('「ドライブ」を選ぶとドライブの内容になる', [(await store.listPages(c1.id)).length, (await store.getChapter(c1.id)).dirty], [1, false]);
+  // ドライブで消された
+  f1().trashed = true; const n1 = (await store.listPages(c1.id)).length; await syncNow(); c = await store.getChapter(c1.id);
+  eq('ドライブで消されても端末のページは消えない', [c.missing, (await store.listPages(c1.id)).length], [true, n1]);
+  await saveAgain(c1.id); await syncNow(); ok('もう一度保存できる', !!f1());
+  await store.deleteChapter(c1.id, true); c = await store.getChapter(c1.id);
+  eq('端末から消してもドライブに残る', [c.remoteOnly, !!f1()], [true, true]);
+  await trashRemote([f1().id]); await store.deleteChapter(c1.id, false); await syncNow();
+  ok('両方から消した章は戻ってこない', !(await store.getChapter(c1.id)));
+  // 改ざん・破損
+  const f2 = F('chapter')[0]; await put(f2, new Blob(['%PDF-1.7 別のソフトで保存したPDF']));
+  await syncNow(); e = await throws(() => fetchChapter(c2.id)); ok('別のソフトで変えられたPDFは、取り込まずに知らせる', e?.message.includes('このアプリで作ったもの'), e?.message);
+
+  // ---- 大きなファイルの分割送信 ----
+  const bytes = new Uint8Array(20 * 1024 * 1024 + 123); for (let i = 0; i < bytes.length; i += 997) bytes[i] = i % 251;
+  const huge = new Blob([bytes], { type: 'application/pdf' }), prog = [];
+  D.fail = [{ match: /^PUT .*session/, times: 0, status: 0 }];
+  n = D.log.length; let up = await drive.upload({ name: 'a.pdf', parent: 'x', props: { k: 'test' }, blob: huge, onProgress: (v) => { prog.push(v); if (v > 0.3 && v < 0.5 && prog.filter((q) => q === v).length === 1) D.fail[0].times = 1; } });
+  eq('20MBを8MBずつ、途中で切れても続きから送って一致する', [up.sha256Checksum === await drive.sha256(huge), D.log.slice(n).filter((l) => /bytes \d/.test(l)).length, prog.at(-1)], [true, 4, 1]);
+  D.files.delete(up.id);
+
+  // ---- AIに渡す準備 ----
+  const many = Array.from({ length: 250 }, () => ({ bytes: 450000 }));
+  eq('Claude用は100ページごと', splitPages(many, 'claude').map((x) => x.length), [100, 100, 50]);
+  ok('Gemini用は100MB未満', splitPages(many.concat(many), 'gemini').every((g) => g.reduce((s, p) => s + p.bytes, 0) < 95e6));
+  eq('ChatGPT用は1つにまとまる', splitPages(many, 'chatgpt').length, 1);
+  const pr = buildPrompt({ purpose: 'quiz', bookTitle: '力学', parts: ['第1章'], from: 12, to: 20, numbered: true, fileCount: 1 });
+  ok('質問文にページ範囲が入る', pr.includes('12〜20ページ') && pr.includes('5問'));
+
+  // ---- 大量のページ ----
+  const one = await jpg(9, { W: 900, H: 1200, spread: false }), t = performance.now();
+  const big = await buildPdf({ title: '500ページ', startNo: 1, pages: Array.from({ length: 500 }, (_, i) => ({ blob: one, lines: [{ t: `第${i + 1}ページ`, x: 0.1, y: 0.1, w: 0.5, h: 0.03 }], meta: { no: i + 1 } })), meta: { bookId: 'b', chapterId: 'c', bookTitle: '', chapterTitle: '', startNo: 1 } });
+  const back = await readOwnPdf(big);
+  eq('500ページのPDFも作れて読み戻せる', [back.pages.length, back.pages[499].lines[0].t], [500, '第500ページ']);
+  res.bigMs = Math.round(performance.now() - t); res.bigMB = Math.round(big.size / 1e6);
+  await fetch('/save/big.pdf', { method: 'PUT', body: big });
+}
+main().catch((e) => ok('途中で止まった', false, e?.stack || String(e))).finally(async () => { localStorage.clear(); await wipe().catch(() => {}); window.result = res; const p = document.createElement('p'); p.textContent = `合格 ${res.ok} / 不合格 ${res.ng.length}`; document.body.append(p); });
+</script></html>
