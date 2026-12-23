@@ -14,7 +14,7 @@ export async function editorScreen(root, pageId) {
   const src = p.srcId ? await store.getBlob(`s:${p.srcId}`) : null;
   const out = await store.getBlob(`o:${pageId}`);
   const set = store.QUALITY[(await store.getSettings()).quality];
-  const st = { quad: (p.quad || FULL).map((q) => ({ ...q })), useCurve: p.useCurve ?? false, mode: p.mode || 'auto', rot: p.rot || 0 };
+  const st = { quad: (p.quad || FULL).map((q) => ({ ...q })), useCurve: p.useCurve ?? false, mode: p.mode || 'auto', wipe: p.wipe ?? false, rot: p.rot || 0 };
   let dirty = false, result = null, view = 'done', turn = 0;
   root.classList.add('editor');
   const urls = [];
@@ -43,7 +43,7 @@ export async function editorScreen(root, pageId) {
   }
   async function render() {
     if (!src) return { ...(await desk.call('rotate', { blob: out, rot: turn, q: 0.88 })), rot: 0 };
-    return desk.call('render', { blob: src, key: p.srcId, ...st, ...set });
+    return desk.call('render', { blob: src, key: p.srcId, spread: p.spread, side: p.side, ...st, ...set });
   }
   let job = 0;
   async function preview() {
@@ -113,7 +113,8 @@ export async function editorScreen(root, pageId) {
         : [segmented('色', [['auto', '自動'], ['color', 'カラー'], ['gray', '白黒'], ['original', '写真のまま']], st.mode, (v) => change({ mode: v })),
           h('div', { class: 'row' }, btn('右に回す', () => change({ rot: (st.rot + 90) % 360 }), { ic: 'rotate' }),
             btn(p.spread ? '1ページとして切り直す' : '見開きとして2ページに分ける', async () => { await store.reprocessSource(pageId, !p.spread); kick(); go(`#/c/${p.chapterId}`); }, { ic: p.spread ? 'one' : 'two' }))],
-      toggle('紙の反りを直す', null, st.useCurve, (v) => change({ useCurve: v })));
+      toggle('紙の反りを直す', null, st.useCurve, (v) => change({ useCurve: v })),
+      toggle('写り込んだ指を消す', (result || p).finger === 2 ? '指のすぐそばに字があります。隠れた字は戻せないので、読めないときは撮り直してください' : null, st.wipe, (v) => change({ wipe: v })));
   }
   function show() { showTools(); if (view === 'frame') showFrame(); else { showDone(); if (dirty && !result) guard(preview)(); } }
   show();

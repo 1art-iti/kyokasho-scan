@@ -284,6 +284,45 @@ function rectify(g, w, h, quad, nu, nv, u0, u1, v0, v1) {
   return out;
 }
 
+/** 枠の中だけを見た「ページの見た目の要約」。スマホが揺れても変わらず、ページをめくると変わる */
+export function pageLook(g, w, h, quad, spread) {
+  const nu = spread ? 32 : 16, nv = 22, k = 3, r = rectify(g, w, h, quad, nu * k, nv * k, 0.03, 0.97, 0.03, 0.97), out = new Float32Array(nu * nv);
+  for (let j = 0; j < nv * k; j++) for (let i = 0; i < nu * k; i++) out[(j / k | 0) * nu + (i / k | 0)] += r[j * nu * k + i];
+  let mean = 0;
+  for (const v of out) mean += v;
+  mean = Math.max(1, mean / out.length);
+  for (let i = 0; i < out.length; i++) out[i] = out[i] / mean * 100; // 明るさの自動調整に左右されないようにする
+  return out;
+}
+
+const FW = 224, FH = 316;
+/** ページの「指紋」：字の並びまで分かる細かさで、枠の中を取り出したもの */
+export const pagePrint = (g, w, h, quad, spread) => ({ px: rectify(g, w, h, quad, spread ? FW * 2 : FW, FH, 0, 1, 0, 1), w: spread ? FW * 2 : FW });
+
+/** 2つの指紋が同じページか。小さなます目ごとに少しずつずらして比べるので、枠のずれや、指の位置の違いには左右されない */
+export function samePage(a, b) {
+  if (!a || !b || a.w !== b.w) return false;
+  const S = 36, R = 8, n = S * S, res = [];
+  for (let y = R; y + S <= FH - R; y += S) for (let x = R; x + S <= a.w - R; x += S) {
+    let sa = 0, saa = 0;
+    for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) { const v = a.px[(y + j) * a.w + x + i]; sa += v; saa += v * v; }
+    const va = saa / n - (sa / n) ** 2;
+    if (va < 60) continue; // 何も書かれていない所は比べない
+    let best = -1;
+    for (let dy = -R; dy <= R; dy++) for (let dx = -R; dx <= R; dx++) {
+      let sb = 0, sbb = 0, sab = 0;
+      for (let j = 0; j < S; j++) {
+        const p = (y + j) * a.w + x, q = p + dy * a.w + dx;
+        for (let i = 0; i < S; i++) { const v = b.px[q + i]; sb += v; sbb += v * v; sab += a.px[p + i] * v; }
+      }
+      const c = (sab / n - sa / n * sb / n) / Math.sqrt(va * Math.max(1, sbb / n - (sb / n) ** 2));
+      if (c > best) best = c;
+    }
+    res.push(best);
+  }
+  return res.length >= 6 && res.sort((p, q) => p - q)[res.length >> 2] > 0.6;
+}
+
 /** 見開きの「のど」（中央の綴じ目）を探して、左右2ページの四角形に分ける */
 export function splitSpread(g, w, h, quad) {
   const nu = 240, nv = 120, u0 = 0.36, u1 = 0.64;

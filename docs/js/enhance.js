@@ -108,9 +108,10 @@ function smooth(src, w, h, times) {
 /**
  * 影や照明ムラを消して、紙を白くする。画像 img を直接書き換える。
  * mode: 'auto'（色があればカラー、なければ白黒） | 'color' | 'gray' | 'original'
- * @returns {color, sharp} color: カラーで仕上げたか / sharp: ピントの目安（大きいほどくっきり）
+ * @param hand 指の写り込み（hand.js の結果。なければ null）。指の所は紙の色で埋め、色や明るさの判断からも外す
+ * @returns {color, sharp, finger} color: カラーで仕上げたか / sharp: ピントの目安（大きいほどくっきり） / finger: 0=指なし 1=余白の指を消した 2=字のすぐそばまで指がある
  */
-export function enhance(img, mode) {
+export function enhance(img, mode, hand = null) {
   const { data: d, width: w, height: h } = img;
   const B = Math.max(6, Math.round(Math.max(w, h) / 190));
   const gw = Math.ceil(w / B), gh = Math.ceil(h / B);
@@ -132,11 +133,20 @@ export function enhance(img, mode) {
   // ピントの目安：輪郭の急さ ÷ 文字の濃さ
   const sharp = sharpness(d, w, h);
   const p90 = percentile(L, 0.9);
-  if (mode === 'original') return { color: true, sharp };
+  if (mode === 'original') return { color: true, sharp, finger: 0 };
+  const cover = hand && coverOf(hand, w, h), hid = hand && new Uint8Array(gw * gh);
+  if (hand) {
+    for (let by = 0; by < gh; by++) for (let bx = 0; bx < gw; bx++) if (cover(Math.min(w - 1, (bx + 0.5) * B), Math.min(h - 1, (by + 0.5) * B)) > 0.05) hid[by * gw + bx] = 1;
+    for (const a of [L, cr, cb]) spreadInto(a, hid, gw, gh);
+  }
 
   // 2. 文字や図で暗くなったマスを周りの明るさで埋め、なめらかにする
   const R = 8;
   let bg = closing(L, gw, gh, R);
+  if (hand) { // 指のすぐまわりの影は、細かい窓で追いかけて影ごと消す。図のように濃い所は影ではないので触らない
+    const tight = closing(L, gw, gh, 2), d8 = distanceTo(hid, gw, gh, 8), ramp = (v, a, b) => Math.max(0, Math.min(1, (v - a) / (b - a)));
+    for (let i = 0; i < bg.length; i++) bg[i] += (tight[i] - bg[i]) * ramp(d8[i], 8, 4) * ramp(tight[i] / bg[i], 0.52, 0.66);
+  }
   const floor = p90 * 0.42; // 大きな写真が白く飛びすぎるのを防ぐ
   for (let i = 0; i < bg.length; i++) bg[i] = Math.max(bg[i], floor);
   bg = smooth(bg, gw, gh, 2);
@@ -156,6 +166,7 @@ export function enhance(img, mode) {
     for (let y = my0; y < h - my0; y += st) {
       const gy = Math.min(gh - 1, y / B | 0);
       for (let x = mx0; x < w - mx0; x += st) {
+        if (hid && hid[gy * gw + Math.min(gw - 1, x / B | 0)]) continue;
         const o = (y * w + x) * 4, k = 235 / bg[gy * gw + Math.min(gw - 1, x / B | 0)];
         const r = d[o] * k / tr, g = d[o + 1] * k, b = d[o + 2] * k / tb;
         const mx = Math.max(r, g, b), df = mx - Math.min(r, g, b);
@@ -171,6 +182,7 @@ export function enhance(img, mode) {
   const lo = 0.07, hi = 0.93, gamma = color ? 1.08 : 1.25;
   const lut = new Uint8ClampedArray(1024);
   for (let i = 0; i < 1024; i++) lut[i] = Math.round(255 * Math.pow(Math.max(0, Math.min(1, (i / 800 - lo) / (hi - lo))), gamma));
+  if (hand) wipe(d, w, h, B, gw, gh, cover, L, cr, cb, bg);
   const row = new Float32Array(w);
   for (let y = 0; y < h; y++) {
     const fy = Math.max(0, Math.min(gh - 1.001, (y + 0.5) / B - 0.5)), y0 = fy | 0, ty = fy - y0, y1 = Math.min(gh - 1, y0 + 1);
@@ -191,7 +203,64 @@ export function enhance(img, mode) {
     }
   }
   cleanEdges(d, w, h);
-  return { color, sharp };
+  return { color, sharp, finger: hand ? (nearText(d, w, h, cover) ? 2 : 1) : 0 };
+}
+
+/** 指のマス目を、仕上がり画像のどの点でも読めるようにする（0〜1、境目はなめらか） */
+function coverOf({ mask, w: mw, h: mh }, w, h) {
+  return (x, y) => {
+    const fx = Math.max(0, Math.min(mw - 1.001, (x + 0.5) / w * mw - 0.5)), fy = Math.max(0, Math.min(mh - 1.001, (y + 0.5) / h * mh - 0.5));
+    const i = fx | 0, j = fy | 0, a = fx - i, b = fy - j, k = j * mw + i;
+    return (mask[k] * (1 - a) + mask[k + 1] * a) * (1 - b) + (mask[k + mw] * (1 - a) + mask[k + mw + 1] * a) * b;
+  };
+}
+/** 隠れたマスを、まわりの見えているマスの値で外側から順に埋める */
+function spreadInto(a, hid, w, h) {
+  const known = Uint8Array.from(hid, (v) => 1 - v);
+  for (let left = true, n = 0; left && n < w + h; n++) {
+    left = false;
+    const add = [];
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      if (known[i]) continue;
+      left = true;
+      let s = 0, c = 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const xx = x + dx, yy = y + dy; if (xx >= 0 && yy >= 0 && xx < w && yy < h && known[yy * w + xx]) { s += a[yy * w + xx]; c++; } }
+      if (c) add.push(i, s / c);
+    }
+    if (!add.length) break;
+    for (let k = 0; k < add.length; k += 2) { a[add[k]] = add[k + 1]; known[add[k]] = 1; }
+  }
+}
+function distanceTo(hid, w, h, max) {
+  const d = Float32Array.from(hid, (v) => (v ? 0 : max));
+  for (let n = 0; n < max; n++) for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = y * w + x, m = Math.min(x ? d[i - 1] : max, x < w - 1 ? d[i + 1] : max, y ? d[i - w] : max, y < h - 1 ? d[i + w] : max) + 1;
+    if (m < d[i]) d[i] = m;
+  }
+  return d;
+}
+/** 指の所を紙の色で塗る。まわりがほぼ紙なら紙の色、色つきの紙面ならまわりの色を使う */
+function wipe(d, w, h, B, gw, gh, cover, L, cr, cb, bg) {
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const c = cover(x, y);
+    if (c <= 0.02) continue;
+    const i = Math.min(gh - 1, y / B | 0) * gw + Math.min(gw - 1, x / B | 0), l = L[i] > bg[i] * 0.8 ? Math.max(L[i], bg[i]) : L[i];
+    const g = l / (0.3 * cr[i] + 0.59 + 0.11 * cb[i]), t = Math.min(1, c * 3), o = (y * w + x) * 4;
+    d[o] += (g * cr[i] - d[o]) * t; d[o + 1] += (g - d[o + 1]) * t; d[o + 2] += (g * cb[i] - d[o + 2]) * t;
+  }
+}
+/** 消した指のすぐ外側に字や図があるか（あれば、指の下にも字があったかもしれない） */
+function nearText(d, w, h, cover) {
+  const r = Math.max(w, h) * 0.015, st = Math.max(1, Math.round(r / 8));
+  let dark = 0;
+  for (let y = 0; y < h; y += st) for (let x = 0; x < w; x += st) {
+    if (cover(x, y) > 0.02) continue;
+    if (!(cover(x - r, y) > 0.5 || cover(x + r, y) > 0.5 || cover(x, y - r) > 0.5 || cover(x, y + r) > 0.5)) continue;
+    const o = (y * w + x) * 4;
+    if (d[o] * 0.3 + d[o + 1] * 0.59 + d[o + 2] * 0.11 < 130) dark++;
+  }
+  return dark * st * st > r * r * 0.06; // 1文字の半分ほどでも見えていれば「字がある」とみなす
 }
 
 /** ページの外側に細く残った机や影を白く塗る（端につながった暗い部分だけ、ごく浅く） */

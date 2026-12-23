@@ -5,6 +5,7 @@ import { desk } from './imaging.js';
 import { kick, pause } from './pipeline.js';
 import { go, choose, importPhotos } from './screens.js';
 import { note } from './log.js';
+import { Steady } from './steady.js';
 
 export async function cameraScreen(root, chapterId) {
   const c = await store.getChapter(chapterId);
@@ -52,25 +53,22 @@ export async function cameraScreen(root, chapterId) {
   async function setTorch(on) { await stream?.getVideoTracks()[0]?.applyConstraints({ advanced: [{ torch: on }] }); torch = on; torchBtn.classList.toggle('on', on); }
   async function turn() { s.camRot = (s.camRot + 90) % 360; await store.setSettings({ camRot: s.camRot }); reset(); toast(s.camRot ? `撮った写真を右に${s.camRot}度回して保存します` : '写真をそのままの向きで保存します'); }
 
-  // ---- 自動撮影：ページが止まったら撮り、次のページにめくられるまで待つ ----
-  let prev = null, still = 0, lastShot = null, movedSince = true, undone = false;
-  function reset() { prev = null; still = 0; live = { quad: null, score: 0 }; paint(); }
-  const diff = (a, b) => { let t = 0; for (let i = 0; i < a.length; i++) t += Math.min(40, Math.abs(a[i] - b[i])); return t / a.length; };
-  function judge(r) {
-    const d = prev ? diff(prev, r.sig) : 99;
-    prev = r.sig;
-    if (d > 7) { movedSince = true; undone = false; }
-    still = d < 2.4 ? still + 1 : 0;
-    const good = r.quad && r.score > 0.45;
-    if (!s.autoShutter) return say(good ? (d < 4 ? 'きれいに撮れます' : '少し止めてください') : (s.spread ? '見開き全体を画面に入れてください' : 'ページ全体を画面に入れてください'));
-    if (!good) return say('本全体を画面に入れてください');
-    // 取り消した直後に同じページを勝手に撮り直さない。本が動くか、撮影ボタンが押されるまで待つ
-    if (undone) return say('取り消しました。撮り直すときは撮影ボタンを押してください');
-    if (!movedSince || (lastShot && diff(lastShot, r.sig) < 3)) return say('撮りました。次のページへめくってください');
-    if (still < 4) return say('そのまま動かさないでください');
-    shoot(r.sig).catch((e) => toast(explain(e), { kind: 'bad' }));
+  // ---- 自動撮影：ページが落ち着いたら撮り、次のページにめくられるまで待つ ----
+  const steady = new Steady();
+  let undone = false, waitFrom = 0;
+  function reset() { steady.reset(); live = { quad: null, score: 0 }; paint(); }
+  async function judge(r) {
+    const now = performance.now(), state = steady.push(r, now);
+    if (!s.autoShutter) return say(state === 'lost' ? (s.spread ? '見開き全体を画面に入れてください' : 'ページ全体を画面に入れてください') : steady.speed < 1.2 ? 'きれいに撮れます' : '少し止めてください');
+    if (state !== 'moving' && state !== 'ready') waitFrom = 0;
+    if (state === 'lost') return say('本全体を画面に入れてください');
+    if (undone && state !== 'ready') return say('取り消しました。撮り直すときは撮影ボタンを押してください');
+    if (state === 'done') return say('撮りました。次のページへめくってください');
+    if (state === 'moving') { waitFrom ||= now; return say(now - waitFrom > 5000 ? '揺れが大きいようです。撮影ボタンでも撮れます' : 'そのまま動かさないでください'); }
+    waitFrom = 0;
+    try { await shoot(true); } catch (e) { steady.took(performance.now() + 2000); toast(explain(e), { kind: 'bad' }); }
   }
-  async function setAuto(on) { s.autoShutter = on; autoBtn.classList.toggle('on', on); movedSince = true; undone = false; lastShot = null; still = 0; await store.setSettings({ autoShutter: on }); if (on) { beep(0); toast('ページが止まると自動で撮ります。スマホを台などに固定すると楽です'); } }
+  async function setAuto(on) { s.autoShutter = on; autoBtn.classList.toggle('on', on); undone = false; steady.forget(); desk.call('forget').catch(() => {}); await store.setSettings({ autoShutter: on }); if (on) { beep(0); toast('ページが落ち着くと自動で撮ります。片手で本を押さえたままでも撮れます', { ms: 5000 }); } }
 
   let looping = false;
   async function loop() {
@@ -84,7 +82,7 @@ export async function cameraScreen(root, chapterId) {
             const f = small();
             const r = await desk.call('live', { rgba: f.data.buffer, w: f.width, h: f.height, spread: s.spread }, [f.data.buffer]);
             if (!alive) break;
-            live = r; paint(); if (!shooting) judge(r);
+            live = r; paint(); if (!shooting) await judge(r);
           } catch (e) { note('live', e); await wait(600); }
         }
         await wait(Math.max(40, 150 - (performance.now() - t0)));
@@ -115,30 +113,50 @@ export async function cameraScreen(root, chapterId) {
     if (s.spread) { g.setLineDash([8 * d, 8 * d]); g.lineWidth = 1.5 * d; g.beginPath(); g.moveTo((q[0][0] + q[1][0]) / 2, (q[0][1] + q[1][1]) / 2); g.lineTo((q[2][0] + q[3][0]) / 2, (q[2][1] + q[3][1]) / 2); g.stroke(); g.setLineDash([]); }
   }
 
-  async function grab() {
-    const w = video.videoWidth, hh = video.videoHeight, side = s.camRot % 180 !== 0;
+  function snap(long = Infinity) {
+    const k = Math.min(1, long / Math.max(video.videoWidth, video.videoHeight)), w = Math.round(video.videoWidth * k), hh = Math.round(video.videoHeight * k), side = s.camRot % 180 !== 0;
     const cv = h('canvas', { width: side ? hh : w, height: side ? w : hh }), g = cv.getContext('2d');
-    g.translate(cv.width / 2, cv.height / 2); g.rotate(s.camRot * Math.PI / 180); g.drawImage(video, -w / 2, -hh / 2);
-    const blob = await new Promise((r) => cv.toBlob(r, 'image/jpeg', 0.93));
-    cv.width = cv.height = 0;
-    if (!blob) throw new Error('撮影できませんでした。もう一度試してください');
-    return blob;
+    g.imageSmoothingQuality = 'high';
+    g.translate(cv.width / 2, cv.height / 2); g.rotate(s.camRot * Math.PI / 180); g.drawImage(video, -w / 2, -hh / 2, w, hh);
+    return cv;
   }
-  async function shoot(sig = prev) {
+  /** いま写したページを、直前に撮ったページと見比べる。keep なら、これを「直前に撮ったページ」として覚える */
+  async function compare(cv, keep) {
+    const k = Math.min(1, 1000 / Math.max(cv.width, cv.height)), c = h('canvas', { width: Math.round(cv.width * k), height: Math.round(cv.height * k) }), g = c.getContext('2d', { willReadFrequently: true });
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(cv, 0, 0, c.width, c.height);
+    const f = g.getImageData(0, 0, c.width, c.height);
+    c.width = c.height = 0;
+    return desk.call('print', { rgba: f.data.buffer, w: f.width, h: f.height, spread: s.spread, keep }, [f.data.buffer]);
+  }
+  async function shoot(auto = false) {
     if (shooting || !video.videoWidth) return;
     shooting = true;
+    let cv = null;
     try {
+      const light = auto && steady.shot && !steady.shot.turned; // めくられた様子がないときは、小さい画像で軽く確かめるだけにする
+      cv = snap(light ? 1000 : Infinity);
+      if (auto) {
+        const r = await compare(cv, false);
+        if (!alive || !s.autoShutter) return;
+        if (!r.found) return steady.reset();
+        if (r.same) return steady.took(performance.now()); // まだめくられていない
+        if (light) return steady.turned(); // 別のページだった。次に落ち着いた瞬間に撮る
+      }
       flash.classList.remove('go'); void flash.offsetWidth; flash.classList.add('go');
-      const blob = await grab();
+      const blob = await new Promise((r) => cv.toBlob(r, 'image/jpeg', 0.93));
+      if (!blob) throw new Error('撮影できませんでした。もう一度試してください');
       shots.push(await store.addPhoto(chapterId, blob, { spread: s.spread }));
-      lastShot = sig; movedSince = false; undone = false; still = 0;
+      undone = false;
       beep(880);
+      await compare(cv, true).catch((e) => note('print', e));
+      steady.took(performance.now());
       const u = URL.createObjectURL(blob);
       const im = h('img', { src: u, alt: '' }); im.onload = () => URL.revokeObjectURL(u);
       fill(thumb, im, h('b', null, String(shots.length)));
       undoBtn.disabled = false;
       kick();
-    } finally { shooting = false; }
+    } finally { shooting = false; if (cv) cv.width = cv.height = 0; }
   }
   async function undo() {
     const src = shots.pop();
@@ -147,7 +165,7 @@ export async function cameraScreen(root, chapterId) {
     await store.deletePages(chapterId, ids);
     fill(thumb, shots.length ? h('b', null, String(shots.length)) : null);
     undoBtn.disabled = !shots.length;
-    undone = true; lastShot = null;
+    undone = true; // 同じページを勝手に撮り直さない。めくられるか、撮影ボタンが押されるまで待つ
     toast('直前の1枚を取り消しました');
   }
   function beep(f) {

@@ -251,7 +251,7 @@ export async function chapterScreen(root, id) {
     const seen = new Set();
     pages.forEach((p, i) => {
       seen.add(p.id);
-      const key = `${p.rev}|${p.status}|${p.sharp}`;
+      const key = `${p.rev}|${p.status}`;
       let n = nodes.get(p.id);
       if (!n || n.dataset.key !== key) { const m = pageTile(p, key); n?.replaceWith(m); nodes.set(p.id, m); n = m; }
       n.querySelector('.no').textContent = c.startNo > 0 ? `p.${store.pageNo(c, i)}` : String(i + 1);
@@ -272,7 +272,7 @@ export async function chapterScreen(root, id) {
   function pageTile(p, key) {
     const el = h('button', { type: 'button', class: `page ${p.status}`, onclick: guard(() => tap(p.id)) },
       p.status === 'ready' ? pic(`t:${p.id}`, p.rev, '') : h('span', { class: 'ph' }, p.status === 'new' ? [h('span', { class: 'spin' }), '整えています'] : [icon('warn'), 'うまく加工できませんでした']),
-      p.status === 'ready' && p.sharp < 0.5 && h('span', { class: 'tag' }, 'ぼけ？'), h('span', { class: 'tick' }, icon('check', 18)), h('span', { class: 'no' }));
+      p.status === 'ready' && (p.sharp < 0.5 || p.finger === 2) && h('span', { class: 'tag' }, p.sharp < 0.5 ? 'ぼけ？' : '指で隠れた？'), h('span', { class: 'tick' }, icon('check', 18)), h('span', { class: 'no' }));
     el.dataset.key = key;
     el.addEventListener('contextmenu', (e) => { e.preventDefault(); if (!picking) { picking = true; chosen.add(p.id); draw(); } });
     return el;
@@ -376,7 +376,7 @@ export async function rotatePages(ids, deg = 90) {
     if (p?.status !== 'ready') continue;
     const src = p.srcId && await store.getBlob(`s:${p.srcId}`);
     const rot = ((p.rot || 0) + deg) % 360;
-    if (src) await store.replaceRender(pid, await desk.call('render', { blob: src, key: p.srcId, quad: p.quad, useCurve: p.useCurve, mode: p.mode, rot, ...set }));
+    if (src) await store.replaceRender(pid, await desk.call('render', { blob: src, key: p.srcId, quad: p.quad, useCurve: p.useCurve, mode: p.mode, wipe: p.wipe, spread: p.spread, side: p.side, rot, ...set }));
     else await store.replaceRender(pid, { ...(await desk.call('rotate', { blob: await store.getBlob(`o:${pid}`), rot: deg, q: 0.88 })), rot: 0 });
   }
   kick();

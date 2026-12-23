@@ -1,10 +1,12 @@
 // 画像処理の担当（画面が固まらないように、裏側で動く）
-import { toPaperness, detectQuad, splitSpread, traceCurves } from './detect.js';
+import { toPaperness, detectQuad, splitSpread, traceCurves, pageLook, pagePrint, samePage } from './detect.js';
 import { warpPage, enhance } from './enhance.js';
+import { findHand } from './hand.js';
 import { FULL, validQuad } from './geometry.js';
 
 const MAX_SRC = 4032;
 let cache = { key: null, img: null };
+let lastPrint = null;
 
 function canvas(w, h) {
   const c = new OffscreenCanvas(w, h);
@@ -37,8 +39,11 @@ function shrink(src, w, h, long) {
   while (cw > tw * 2) { const [c, g] = canvas(cw >> 1, ch >> 1); g.drawImage(cur, 0, 0, cw >> 1, ch >> 1); cur = c; cw >>= 1; ch >>= 1; }
   const [, g] = canvas(tw, th);
   g.drawImage(cur, 0, 0, tw, th);
-  return { g: toPaperness(g.getImageData(0, 0, tw, th).data, tw, th), w: tw, h: th };
+  const rgba = g.getImageData(0, 0, tw, th).data;
+  return { rgba, g: toPaperness(rgba, tw, th), w: tw, h: th };
 }
+
+const innerOf = (spread, side) => (spread ? (side ? 'left' : 'right') : null); // 見開きの左ページは右側が綴じ目
 
 const curvesOf = (m, quad) => {
   const c = traceCurves(m.g, m.w, m.h, quad);
@@ -78,8 +83,9 @@ async function thumbOf(c) {
 
 async function render(img, quad, curves, o) {
   const page = warpPage(img.full, quad, curves, o.maxLong);
-  const info = enhance(page, o.mode || 'auto');
-  return { ...(await encode(page, o.rot || 0, o.q)), quad, curves, useCurve: !!curves, mode: o.mode || 'auto', rot: o.rot || 0, color: info.color, sharp: info.sharp };
+  const mode = o.mode || 'auto', wipe = o.wipe !== false; // wipe：写り込んだ指を消す
+  const info = enhance(page, mode, wipe && mode !== 'original' ? findHand(img.mid, quad, curves, o.inner) : null);
+  return { ...(await encode(page, o.rot || 0, o.q)), quad, curves, useCurve: !!curves, mode, wipe, rot: o.rot || 0, color: info.color, sharp: info.sharp, finger: info.finger };
 }
 
 const ops = {
@@ -97,7 +103,7 @@ const ops = {
     const img = await load(blob, null);
     const { quads, found } = findPages(img, spread);
     const out = [];
-    for (const [side, q] of quads.entries()) out.push({ ...(await render(img, q, found ? curvesOf(img.mid, q) : null, o)), found, side });
+    for (const [side, q] of quads.entries()) out.push({ ...(await render(img, q, found ? curvesOf(img.mid, q) : null, { ...o, inner: innerOf(spread, side) })), found, side });
     cache = { key: null, img: null };
     return out;
   },
@@ -106,10 +112,10 @@ const ops = {
     const { quads, found } = findPages(img, spread);
     return { quad: quads[Math.min(side || 0, quads.length - 1)], found };
   },
-  async render({ blob, key, quad, useCurve, ...o }) {
+  async render({ blob, key, quad, useCurve, spread, side, ...o }) {
     if (!validQuad(quad)) throw new Error('枠の形が正しくありません');
     const img = await load(blob, key);
-    const r = await render(img, quad, useCurve ? curvesOf(img.mid, quad) : null, o);
+    const r = await render(img, quad, useCurve ? curvesOf(img.mid, quad) : null, { ...o, inner: innerOf(spread, side) });
     return { ...r, useCurve: !!useCurve };
   },
   /** 元の写真がないページを回すとき */
@@ -128,18 +134,21 @@ const ops = {
     bmp.close();
     return thumbOf(c);
   },
-  /** 撮影中の映像から、ページの枠と「動き」を調べる */
+  /** 撮影中の映像から、ページの枠と、枠の中の見た目の要約を調べる */
   live({ rgba, w, h, spread }) {
-    const paper = toPaperness(new Uint8ClampedArray(rgba), w, h);
-    const d = detectQuad(paper, w, h, spread);
-    const sig = new Float32Array(32 * 32), n = new Uint16Array(32 * 32);
-    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-      const i = (y * 32 / h | 0) * 32 + (x * 32 / w | 0);
-      sig[i] += paper[y * w + x]; n[i]++;
-    }
-    for (let i = 0; i < sig.length; i++) sig[i] /= n[i];
-    return { ...d, sig };
+    const paper = toPaperness(new Uint8ClampedArray(rgba), w, h), d = detectQuad(paper, w, h, spread);
+    return { ...d, look: d.quad ? pageLook(paper, w, h, d.quad, spread) : null };
   },
+  /** 直前に撮ったページと同じかを確かめる。keep なら、これを「直前に撮ったページ」として覚える */
+  print({ rgba, w, h, spread, keep }) {
+    const [c, g] = canvas(w, h);
+    g.putImageData(new ImageData(new Uint8ClampedArray(rgba), w, h), 0, 0);
+    const s = shrink(c, w, h, 512), d = detectQuad(s.g, s.w, s.h, spread);
+    const now = d.quad && pagePrint(toPaperness(new Uint8ClampedArray(rgba), w, h), w, h, d.quad, spread), same = samePage(lastPrint, now);
+    if (keep) lastPrint = now;
+    return { same, found: !!d.quad };
+  },
+  forget() { lastPrint = null; },
 };
 
 self.onmessage = async ({ data: { id, op, args } }) => {
