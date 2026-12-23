@@ -41,5 +41,24 @@ window.runCase = (o, draw) => {
   } else if (draw) show(ph.canvas, 'photo');
   return r;
 };
+// 手が写った写真の試験：同じ本・同じ角度の「手なし」と比べる
+import { process as pagesOf } from './run.js';
+window.handCase = async (o, draw) => {
+  const spread = o.spread !== false, r = { seed: o.seed, hands: (o.hands || []).join('+') };
+  const ph = photo(o), truth = spread ? ph.outer : ph.right, res = await pagesOf(ph.canvas, spread);
+  r.err = res.det.quad ? +(err(res.det.quad, truth) * 100).toFixed(1) : null; r.score = +res.det.score.toFixed(2);
+  r.pages = res.pages.map((p, i) => ({ ...p.info, ncc: +nccMask(p.img, ph.refs[spread ? i : 1].canvas, ph.hidden[spread ? i : 1]).toFixed(3), lost: lostText(ph.refs[spread ? i : 1].canvas, ph.hidden[spread ? i : 1]), skin: leftover(p.img, ph.hidden[spread ? i : 1]) }));
+  if (draw) { const k = show(ph.canvas, 'photo'), g = k.getContext('2d'); g.lineWidth = 6; for (const q of res.det.quad ? [res.det.quad, ...res.pages.map((p) => p.quad)] : []) { g.strokeStyle = q === res.det.quad ? 'red' : 'lime'; g.beginPath(); q.forEach((p, i) => g[i ? 'lineTo' : 'moveTo'](p.x * k.width, p.y * k.height)); g.closePath(); g.stroke(); } for (const p of res.pages) { const c = new OffscreenCanvas(p.img.width, p.img.height); c.getContext('2d').putImageData(new ImageData(p.img.data, p.img.width, p.img.height), 0, 0); show(c, ''); } }
+  return r;
+};
+function lostText(ref, hid) { const b = new OffscreenCanvas(300, 424), g = b.getContext('2d'); g.drawImage(ref, 0, 0, 300, 424); const y = g.getImageData(0, 0, 300, 424).data; let n = 0; for (let i = 0; i < hid.length; i++) if (hid[i] && y[i * 4 + 1] < 190) n++; return n; } // 手の下に隠れた字の量（点の数）
+function down(img) { const c = new OffscreenCanvas(img.width, img.height); c.getContext('2d').putImageData(new ImageData(img.data, img.width, img.height), 0, 0); const a = new OffscreenCanvas(300, 424), g = a.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(c, 0, 0, 300, 424); return g.getImageData(0, 0, 300, 424).data; }
+function nccMask(img, ref, hid) { // 手に隠れていない所だけの一致度
+  const x = down(img), b = new OffscreenCanvas(300, 424), gb = b.getContext('2d'); gb.imageSmoothingQuality = 'high'; gb.drawImage(ref, 0, 0, 300, 424); const y = gb.getImageData(0, 0, 300, 424).data;
+  let n = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
+  for (let i = 0; i < 300 * 424; i++) { if (hid[i]) continue; const p = x[i * 4 + 1], q = y[i * 4 + 1]; n++; sx += p; sy += q; sxx += p * p; syy += q * q; sxy += p * q; }
+  return (n * sxy - sx * sy) / Math.sqrt((n * sxx - sx * sx) * (n * syy - sy * sy));
+}
+function leftover(img, hid) { const x = down(img); let n = 0, k = 0; for (let i = 0; i < 300 * 424; i++) if (hid[i]) { n++; if (x[i * 4] + x[i * 4 + 1] + x[i * 4 + 2] < 690) k++; } return n ? `${(n / 1272).toFixed(1)}%中${Math.round(k / n * 100)}%残` : ''; }
 log.textContent = '準備完了'; window.ready = true;
 </script>

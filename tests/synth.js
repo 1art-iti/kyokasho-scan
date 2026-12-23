@@ -12,15 +12,15 @@ const BODY = [
 ];
 export function drawPage(no, opt = {}) {
   const W = 1500, H = 2121, c = new OffscreenCanvas(W, H), g = c.getContext('2d');
-  g.fillStyle = '#fbfaf6'; g.fillRect(0, 0, W, H);
+  g.fillStyle = opt.paper ?? '#fbfaf6'; g.fillRect(0, 0, W, H);
   g.fillStyle = '#111'; g.textBaseline = 'alphabetic';
-  const lines = [];
+  const lines = [], mr = rng(no * 977), mix = (t) => (opt.mix ? [...t].map(() => BODY[mr() * 7 | 0][mr() * 34 | 0]).join('').slice(0, mr() < 0.25 ? 12 + mr() * 20 : 38) : t); // mix：ページごとに文章を変える
   const put = (t, x, y, font, col = '#151515') => { g.font = font; g.fillStyle = col; g.fillText(t, x, y); lines.push(t); };
   const mincho = '"Yu Mincho","BIZ UDMincho",serif', gothic = '"Yu Gothic","Meiryo",sans-serif';
   put(`第${no}節　運動の法則`, 130, 210, `bold 56px ${gothic}`);
   g.fillRect(130, 236, 1240, 4);
   let y = 330;
-  for (let i = 0; i < 7; i++) { put(BODY[(i + no) % 7], 130, y, `33px ${mincho}`); y += 60; }
+  for (let i = 0; i < 7; i++) { put(mix(BODY[(i + no) % 7]), 130, y, `33px ${mincho}`); y += 60; }
   g.font = `italic 52px "Times New Roman",serif`; g.fillText('F = ma = m d²x/dt²', 480, y + 40); y += 130;
   if (opt.color) {
     g.fillStyle = '#dcebfa'; g.fillRect(130, y, 1240, 330);
@@ -33,7 +33,9 @@ export function drawPage(no, opt = {}) {
     g.fillStyle = '#666'; g.fillRect(860, y + 60, 380, 210); g.fillStyle = '#bbb'; g.beginPath(); g.arc(1050, y + 165, 70, 0, 7); g.fill();
   }
   y += 420;
-  for (let i = 0; i < 9 && y < 1960; i++) { put(BODY[(i * 3 + no) % 7], 130, y, `33px ${mincho}`); y += 60; }
+  for (let i = 0; i < 9 && y < 1960; i++) { put(mix(BODY[(i * 3 + no) % 7]), 130, y, `33px ${mincho}`); y += 60; }
+  if (opt.tab) { g.fillStyle = opt.tab; g.fillRect(no % 2 ? W - 75 : 0, 700, 75, 420); } // ページ端に刷られた色の帯（ツメ見出し）
+  if (opt.bleed) { const gr = g.createLinearGradient(0, 1300, W, 1750); gr.addColorStop(0, '#e9b795'); gr.addColorStop(0.5, '#d59a78'); gr.addColorStop(1, '#eac0a4'); g.fillStyle = gr; g.fillRect(no % 2 ? 700 : 0, 1300, W - 700, 450); g.fillStyle = '#a5654a'; g.beginPath(); g.ellipse(no % 2 ? 1200 : 300, 1520, 130, 90, 0.4, 0, 7); g.fill(); } // 端まである肌色の写真
   put(String(no), no % 2 ? 1330 : 130, 2050, `30px ${mincho}`);
   return { canvas: c, lines };
 }
@@ -44,7 +46,7 @@ export function drawPage(no, opt = {}) {
  */
 export function photo(o = {}) {
   const R = rng(o.seed ?? 1), W = o.W ?? 2016, H = o.H ?? 1512, spread = o.spread !== false;
-  const refs = [drawPage(12 + (o.seed ?? 0) * 2, { color: o.color }), drawPage(13 + (o.seed ?? 0) * 2, { color: o.color })];
+  const no = o.no ?? 12 + (o.seed ?? 0) * 2, refs = [drawPage(no, { color: o.color, mix: o.mix, tab: o.tab, bleed: o.bleed, paper: o.paper }), drawPage(no + 1, { color: o.color, mix: o.mix, tab: o.tab, bleed: o.bleed, paper: o.paper })];
   const tex = refs.map((r) => r.canvas.getContext('2d').getImageData(0, 0, r.canvas.width, r.canvas.height));
   const PH = 1.414, A = o.flat ? 0 : (o.bulge ?? 0.05 + R() * 0.07);
   const f = (x) => { const s = Math.min(1.05, Math.abs(x)); return A * (1 - Math.exp(-s / 0.13)) * (1 - 0.75 * s); };
@@ -105,9 +107,46 @@ export function photo(o = {}) {
     D[o4] = r * li * warm[0] + nz; D[o4 + 1] = gg * li * warm[1] + nz; D[o4 + 2] = bb * li * warm[2] + nz; D[o4 + 3] = 255;
   }
   g.putImageData(im, 0, 0);
+  const hands = o.hands ? drawHands(g, W, H, { spread, seed: o.seed ?? 1, kinds: o.hands, deep: o.deep ?? 0, big: o.big, tone: o.tone, warm, noise, at: (x, y) => { const p = proj([x, y, f(x) + 0.03]); return [p.x * W, p.y * H]; } }) : null;
   let out = cv;
   if (o.blur) { out = new OffscreenCanvas(W, H); const q = out.getContext('2d'); q.filter = `blur(${o.blur}px)`; q.drawImage(cv, 0, 0); }
   const corner = (x, y) => proj([x, y, f(x)]);
   const left = [corner(-1, 0), corner(0, 0), corner(0, PH), corner(-1, PH)], right = [corner(0, 0), corner(1, 0), corner(1, PH), corner(0, PH)];
-  return { canvas: out, left, right, outer: [left[0], right[1], right[2], left[3]], refs };
+  // 仕上がりのページ座標（300x424）で、どこが手に隠れているか（1=隠れている）
+  const hidden = [0, 1].map((side) => {
+    const m = new Uint8Array(300 * 424);
+    if (hands) for (let i = 0; i < 300; i++) {
+      const want = side ? (i + 0.5) / 300 : 1 - (i + 0.5) / 300; let k = 0; while (k < N && arc[k + 1] / arc[N] < want) k++;
+      const x = (side ? 1 : -1) * (k + (want * arc[N] - arc[k]) / Math.max(1e-9, arc[k + 1] - arc[k])) / N;
+      for (let j = 0; j < 424; j++) { const q = proj([x, (j + 0.5) / 424 * PH, f(x)]), xx = q.x * W | 0, yy = q.y * H | 0; if (xx >= 0 && yy >= 0 && xx < W && yy < H && hands[(yy * W + xx) * 4 + 3] > 8) m[j * 300 + i] = 1; }
+    }
+    return m;
+  });
+  return { hidden, canvas: out, left, right, outer: [left[0], right[1], right[2], left[3]], refs };
+}
+
+const TONES = [[238, 192, 164], [224, 172, 140], [203, 150, 118], [172, 122, 94], [122, 82, 62], [86, 57, 44]];
+/** 本を押さえる手を描く。kinds: 'L','R'（左右から親指）,'CL','CR','TL'（角を隠す）,'BL','BR'（下から）,'TC'（上から綴じ目）,'P'（ページをめくる手） */
+function drawHands(g, W, H, o) {
+  const R = rng(9000 + o.seed * 31), c = new OffscreenCanvas(W, H), q = c.getContext('2d');
+  const PH = 1.414, tone = TONES[o.tone ?? (R() * 6 | 0)], li = 0.86 + R() * 0.16, col = (k, a = 1) => `rgba(${tone.map((v, i) => Math.min(255, v * li * k * o.warm[i]) | 0)},${a})`;
+  for (const k of o.kinds) {
+    const x0 = o.spread ? -1 : 0, dp = 0.09 + R() * 0.07 + o.deep, j = R() - 0.5;
+    const [tip, dir] = { L: [[x0 + dp, 0.95 + j * 0.5], [-1, 0.35 + j * 0.4]], R: [[1 - dp, 0.95 + j * 0.5], [1, 0.35 + j * 0.4]], BL: [[-0.55 + j * 0.4, PH - dp], [-0.45 + j * 0.3, 1]], BR: [[0.55 + j * 0.4, PH - dp], [0.45 + j * 0.3, 1]], TC: [[j * 0.1 + 0.03, dp], [0.25 + j, -1]], P: [[0.45 + j * 0.3, 0.75 + j * 0.3], [0.9, 0.8]], CL: [[x0 + dp * 0.8, PH - dp * 0.8], [-1, 0.9 + j]], CR: [[1 - dp * 0.8, PH - dp * 0.8], [1, 0.9 + j]], TL: [[x0 + dp * 0.8, dp * 0.8], [-1, -0.8 + j]] }[k];
+    const n = Math.hypot(...dir), dx = dir[0] / n, dy = dir[1] / n, w = (0.062 + R() * 0.014) * (o.big ?? 1);
+    const at = (d, s) => o.at(tip[0] + dx * d - dy * s, tip[1] + dy * d + dx * s);
+    const curve = (pts) => { q.beginPath(); pts.forEach((p, i) => { const m = pts[(i + 1) % pts.length], e = [(p[0] + m[0]) / 2, (p[1] + m[1]) / 2]; if (!i) q.moveTo(...e); else q.quadraticCurveTo(...p, ...e); if (i === pts.length - 1) q.quadraticCurveTo(...pts[0], (pts[0][0] + pts[1][0]) / 2, (pts[0][1] + pts[1][1]) / 2); }); q.closePath(); };
+    const [ax, ay] = at(0.2, -w), [bx, by] = at(0.2, w), sh = Math.hypot(ax - bx, ay - by);
+    // 親指 → 手のひら → 腕（写真の外まで続く）
+    curve([at(-0.02, 0), at(0, -w * 0.75), at(0.07, -w), at(0.22, -w * 1.02), at(0.36, -w * 1.5), at(0.5, -w * 3.4), at(0.8, -w * 3.8), at(2.4, -w * 3), at(2.4, w * 3), at(0.8, w * 3.6), at(0.5, w * 2.6), at(0.34, w * 1.25), at(0.2, w), at(0.07, w), at(0, w * 0.75)]);
+    q.save(); q.shadowColor = 'rgba(30,18,10,.55)'; q.shadowBlur = sh * 0.35; q.shadowOffsetX = sh * 0.08; q.shadowOffsetY = sh * 0.1;
+    const gr = q.createLinearGradient(ax, ay, bx, by); gr.addColorStop(0, col(0.8)); gr.addColorStop(0.35, col(1.06)); gr.addColorStop(0.6, col(1)); gr.addColorStop(1, col(0.68));
+    q.fillStyle = gr; q.fill(); q.restore();
+    curve([at(0.004, 0), at(0.012, -w * 0.5), at(0.075, -w * 0.52), at(0.088, 0), at(0.075, w * 0.52), at(0.012, w * 0.5)]);
+    q.fillStyle = `rgba(${[245, 205, 192].map((v, i) => v * li * o.warm[i] | 0)},.75)`; q.fill();
+    q.strokeStyle = col(0.72, 0.8); q.lineWidth = sh * 0.02; for (const d of [0.15, 0.165]) { q.beginPath(); q.moveTo(...at(d, -w * 0.6)); q.quadraticCurveTo(...at(d + 0.01, 0), ...at(d, w * 0.6)); q.stroke(); }
+  }
+  g.drawImage(c, 0, 0);
+  const d = c.getContext('2d').getImageData(0, 0, W, H).data;
+  return d;
 }

@@ -9,6 +9,10 @@ import { syncNow, fetchChapter, resolveConflict, unsavedCount, saveAgain, trashR
 import { kick, work } from '../docs/js/pipeline.js';
 import { splitPages, buildPrompt, TARGETS } from '../docs/js/ai.js';
 import { readOwnPdf, buildPdf } from '../docs/js/pdf.js';
+import { Steady } from '../docs/js/steady.js';
+import { samePage } from '../docs/js/detect.js';
+import { process as scan } from './run.js';
+import { pose, frame, printOf, HOLD } from './shake.js';
 const out = document.getElementById('out'), res = { ok: 0, ng: [] };
 const ok = (name, v, info = '') => { v ? res.ok++ : res.ng.push(`${name} ${info}`); const li = document.createElement('li'); li.textContent = `${v ? '合格' : '不合格'}：${name} ${v ? '' : info}`; if (!v) li.className = 'ng'; out.append(li); };
 const eq = (name, a, b) => ok(name, JSON.stringify(a) === JSON.stringify(b), `実際=${JSON.stringify(a)} 期待=${JSON.stringify(b)}`);
@@ -158,6 +162,24 @@ async function main() {
   eq('ChatGPT用は1つにまとまる', splitPages(many, 'chatgpt').length, 1);
   const pr = buildPrompt({ purpose: 'quiz', bookTitle: '力学', parts: ['第1章'], from: 12, to: 20, numbered: true, fileCount: 1 });
   ok('質問文にページ範囲が入る', pr.includes('12〜20ページ') && pr.includes('5問'));
+
+  // ---- 本を押さえる指 ----
+  const hold = { seed: 3, W: 1200, H: 900, mix: true }, plain = await scan(photo(hold).canvas, true), held = await scan(photo({ ...hold, desk: 'white', hands: ['BL', 'BR'] }).canvas, true);
+  eq('指がなければ何も消さない', plain.pages.map((p) => p.info.指), [0, 0]);
+  ok('余白の指を見つける', held.pages.every((p) => p.info.指 > 0));
+  eq('指の色でカラー扱いにしない', held.pages.map((p) => p.info.色), ['白黒', '白黒']);
+  eq('字にかかった指を知らせる', (await scan(photo({ ...hold, seed: 11, hands: ['L', 'R'], deep: 0.1 }).canvas, true)).pages.map((p) => p.info.指), [2, 2]);
+  eq('印刷された色の帯は消さない', (await scan(photo({ ...hold, tab: '#ee9a5a' }).canvas, true)).pages.map((p) => p.info.指), [0, 0]);
+  eq('端まである肌色の写真は消さない', (await scan(photo({ ...hold, bleed: true }).canvas, true)).pages.map((p) => p.info.指), [0, 0]);
+
+  // ---- 自動撮影 ----
+  const A = photo({ ...hold, no: 20, hands: ['L'] }).canvas, A2 = photo({ ...hold, no: 20, hands: ['BR'] }).canvas, B = photo({ ...hold, no: 40, hands: ['L'] }).canvas;
+  const first = (cv, amp, n = 40) => { const st = new Steady(); for (let i = 0; i < n; i++) if (st.push(frame(cv, pose(i * 0.15, amp), true), i * 150) === 'ready') return i; return -1; };
+  ok('台に固定すれば、すぐ撮れる', first(A, HOLD.台) >= 0 && first(A, HOLD.台) < 8);
+  ok('片手持ちの揺れでも、5秒以内に撮れる', first(A, HOLD.片手) >= 0 && first(A, HOLD.片手) < 34, String(first(A, HOLD.片手)));
+  const pa = printOf(A, pose(0, HOLD.片手), true);
+  ok('指が動いただけなら同じページとわかる', samePage(pa, printOf(A2, pose(1.4, HOLD.片手), true)));
+  ok('めくれば別のページとわかる', !samePage(pa, printOf(B, pose(1.4, HOLD.片手), true)));
 
   // ---- 大量のページ ----
   const one = await jpg(9, { W: 900, H: 1200, spread: false }), t = performance.now();
