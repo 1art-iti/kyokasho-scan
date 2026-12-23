@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<title>使い方と、はじめての設定｜教科書スキャン</title>
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<article class="guide">
+<a class="btn" href="./">アプリに戻る</a>
+<h1>使い方と、はじめての設定</h1>
+<nav><a class="btn" href="#use">使い方</a><a class="btn" href="#tips">きれいに撮るコツ</a><a class="btn" href="#setup">はじめての設定</a><a class="btn" href="#trouble">困ったとき</a></nav>
+
+<h2 id="use">使い方</h2>
+<ol>
+<li><b>本と章を作る。</b>章には「最初のページの番号」を入れておくと、PDFのページ番号が教科書と同じになります。</li>
+<li><b>ページを撮る。</b>「見開き」を選ぶと、1枚の写真が2ページに分かれます。「自動」を押すと、ページをめくって止めるだけで次々に撮れます。</li>
+<li><b>あとは待つだけ。</b>傾き・影・紙の反りを直し、文字を読み取り、Google ドライブに保存します。撮影中も裏で進みます。</li>
+</ol>
+<h3>1冊まるごと撮るとき</h3>
+<p>章を1つ作って最後まで撮り、あとで「選択」→ 章の始まりのページを選ぶ →「ここから新しい章」で分けていくと楽です。ページ番号も自動で引き継がれます。</p>
+<h3>外で読むとき</h3>
+<p>アプリの「読む」は圏外でも使えます。2本の指で拡大、2回たたくと拡大と元に戻す、の切り替えです。上の四角いボタンは赤シートで、赤い文字を隠せます。Google ドライブのアプリからPDFを開くこともできます。</p>
+<h3>AIに渡すとき</h3>
+<p>「AIに渡す」で、AIの種類・ページの範囲・頼みたいことを選ぶと、そのAIの上限に合わせたPDFと質問文ができます。質問文をコピーし、共有ボタンからAIのアプリを選んで、PDFと一緒に送ってください。</p>
+<h3>別の端末で読むとき</h3>
+<p>パソコンなどで同じアプリを開いてドライブに接続すると、本棚が同じになります。雲の印がついた章は、開いて「この端末に取り込んで読む」を押すと、中身が入ります。</p>
+
+<h2 id="tips">きれいに撮るコツ</h2>
+<ul>
+<li>本と色が違う机や布の上に置く（白い机より、木の机や濃い色の布が向いています）。</li>
+<li>なるべく真上から、本全体が少し余白を持って入るように撮る。</li>
+<li>見開きは、スマホを横向きにすると字がはっきり写る。撮った写真が横倒しになるときは、撮影画面の右上の回転ボタンで直す。</li>
+<li>スマホや手の影が入らないように、明かりを斜め前や横から当てる。</li>
+<li>字が小さい本は「1ページ」ずつ撮るか、iPhoneの「カメラ」で撮ってから「写真を追加」で取り込む。</li>
+<li>「ぼけ？」と出たページは、拡大して読めるか確かめ、読みにくければ撮り直す。</li>
+</ul>
+
+<h2 id="setup">はじめての設定（最初の1回だけ）</h2>
+<p>Google ドライブへの自動保存には、「このアプリは自分のものです」という名札（クライアントID）をGoogleで作る必要があります。無料です。画面は英語で出ることがあるので、押すボタンの名前を英語でも書いています。</p>
+<h3>1. 個人用の設定を作る</h3>
+<ol>
+<li>パソコンで <a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noopener noreferrer">Google Cloud の「プロジェクトの作成」</a> を開き、ふだん使っているGoogleアカウントで入る。</li>
+<li>プロジェクト名（Project Name）に <code>kyokasho-scan</code> と入れて「作成（Create）」を押す。</li>
+<li><a href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank" rel="noopener noreferrer">Google Drive API のページ</a> を開き、「有効にする（Enable）」を押す。</li>
+<li><a href="https://console.cloud.google.com/auth/overview/personal" target="_blank" rel="noopener noreferrer">個人用（Personal）の設定ページ</a> を開き、アプリ名を <code>教科書スキャン</code> にして進める。「Personal」にすると、作った本人のアカウント以外は接続できなくなり、いちばん安全です。</li>
+</ol>
+<h3>2. クライアントIDを作る</h3>
+<ol>
+<li>左のメニューの「クライアント（Clients）」→「クライアントを作成（Create Client）」を押す。</li>
+<li>種類（Application type）は「ウェブ アプリケーション（Web application）」を選ぶ。</li>
+<li>「承認済みの JavaScript 生成元（Authorized JavaScript origins）」に、このアプリのアドレスの先頭部分（例：<code>https://ユーザー名.github.io</code>）を入れる。</li>
+<li>「承認済みのリダイレクト URI（Authorized redirect URIs）」に、アプリの「設定」画面の「リダイレクトURIをコピー」で写した文字を、そのまま貼り付ける。最後の <code>/</code> まで同じでないと動きません。</li>
+<li>「作成（Create）」を押し、表示された「〜.apps.googleusercontent.com」で終わる文字を写す。</li>
+</ol>
+<h3>3. アプリに登録する</h3>
+<ol>
+<li>アプリの「設定」→「クライアントIDの設定」に貼り付けて「保存」を押す。</li>
+<li>「接続する」を押し、Googleの画面で許可する。求められるのは「このアプリで使用する特定の Google ドライブ ファイル」に触れる許可だけです。</li>
+</ol>
+<h3>4. iPhoneのホーム画面に置く</h3>
+<ol>
+<li>iPhoneの<b>Safari</b>でアプリのアドレスを開く。</li>
+<li>共有ボタン →「ホーム画面に追加」を押す。次からは、そのアイコンから開きます。</li>
+<li>Safariで開いた画面と、ホーム画面のアプリは、別々の本棚になります。必ずホーム画面のアイコンから使ってください。</li>
+</ol>
+
+<h2 id="trouble">困ったとき</h2>
+<h3>「ドライブに接続」と出る</h3>
+<p>安全のため、接続は約1時間で切れます。押すとすぐにつながり、未保存の章をまとめて保存します。切れている間に撮ったページも、端末の中に残っています。</p>
+<h3>Googleの画面に「redirect_uri_mismatch」と出る</h3>
+<p>「承認済みのリダイレクト URI」が、アプリのアドレスと1文字でも違うと出ます。設定画面からコピーし直して、貼り付けてください。</p>
+<h3>枠がずれている</h3>
+<p>ページを押して「枠を直す」を選び、四隅の丸を動かしてください。</p>
+<h3>端末の空きが足りない</h3>
+<p>「設定」→「加工前の写真を消して空きを作る」がいちばん効きます。読み終わった章は、章のメニューから「端末から消して空きを作る（ドライブには残す）」も使えます。</p>
+<h3>著作権について</h3>
+<p>自分の学習のために自分でコピーして使うことは、私的使用として認められています。PDFを友人に渡す、共有フォルダやネットに置く、といった使い方はしないでください。</p>
+<a class="btn" href="./">アプリに戻る</a>
+</article>
+</body>
+</html>
