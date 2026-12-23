@@ -1,5 +1,5 @@
 // 圏外でも開けるように、アプリの部品を端末に置いておく係。本や写真のデータはここでは扱わない。
-const VERSION = '1.0.0-3';
+const VERSION = '1.0.0-4';
 const SHELL = `shell-${VERSION}`, OCR = 'ocr-tesseract-7.0.0';
 const FILES = ['./', 'guide.html', 'manifest.webmanifest', 'css/app.css', 'icons/icon-192.png', 'icons/apple-touch-icon.png',
   ...['main', 'config', 'db', 'store', 'ui', 'log', 'screens', 'camera', 'editor', 'reader', 'aisheet', 'ai', 'pdf', 'glyphless', 'ocr', 'pipeline', 'imaging', 'image-worker', 'detect', 'enhance', 'geometry', 'drive', 'sync'].map((n) => `js/${n}.js`)];

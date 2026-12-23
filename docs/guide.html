@@ -45,10 +45,9 @@
 <p>Google ドライブへの自動保存には、「このアプリは自分のものです」という名札（クライアントID）をGoogleで作る必要があります。無料です。画面は英語で出ることがあるので、押すボタンの名前を英語でも書いています。</p>
 <h3>1. 個人用の設定を作る</h3>
 <ol>
-<li>パソコンで <a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noopener noreferrer">Google Cloud の「プロジェクトの作成」</a> を開き、ふだん使っているGoogleアカウントで入る。</li>
-<li>プロジェクト名（Project Name）に <code>kyokasho-scan</code> と入れて「作成（Create）」を押す。</li>
-<li><a href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank" rel="noopener noreferrer">Google Drive API のページ</a> を開き、「有効にする（Enable）」を押す。</li>
-<li><a href="https://console.cloud.google.com/auth/overview/personal" target="_blank" rel="noopener noreferrer">個人用（Personal）の設定ページ</a> を開き、アプリ名を <code>教科書スキャン</code> にして進める。「Personal」にすると、作った本人のアカウント以外は接続できなくなり、いちばん安全です。</li>
+<li>パソコンで <a href="https://console.cloud.google.com/auth/overview/personal" target="_blank" rel="noopener noreferrer">個人用（Personal）の設定ページ</a> を開き、ふだん使っているGoogleアカウントで入る。</li>
+<li>アプリ名を <code>教科書スキャン</code> にして進める。「Personal」にすると、作った本人のアカウント以外は接続できなくなり、いちばん安全です。</li>
+<li>画面のいちばん上に出ている<b>プロジェクト名</b>（例：<code>personal-mode-app</code>）を覚えておく。Googleが自動で作る、設定の入れ物の名前です。このあとの作業は、すべてこの同じプロジェクトで行います。</li>
 </ol>
 <h3>2. クライアントIDを作る</h3>
 <ol>
@@ -58,10 +57,11 @@
 <li>「承認済みのリダイレクト URI（Authorized redirect URIs）」に、アプリの「設定」画面の「リダイレクトURIをコピー」で写した文字を、そのまま貼り付ける。最後の <code>/</code> まで同じでないと動きません。</li>
 <li>「作成（Create）」を押し、表示された「〜.apps.googleusercontent.com」で終わる文字を写す。</li>
 </ol>
-<h3>3. アプリに登録する</h3>
+<h3>3. Google Drive API を有効にする</h3>
 <ol>
-<li>アプリの「設定」→「クライアントIDの設定」に貼り付けて「保存」を押す。</li>
-<li>「接続する」を押し、Googleの画面で許可する。求められるのは「このアプリで使用する特定の Google ドライブ ファイル」に触れる許可だけです。</li>
+<li><a href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank" rel="noopener noreferrer">Google Drive API のページ</a> を開く。</li>
+<li>画面のいちばん上のプロジェクト名が、<b>クライアントIDを作ったときと同じ</b>か確かめる。違うときは、名前を押して選び直す。</li>
+<li>「有効にする（Enable）」を押す。</li>
 </ol>
 <h3>4. iPhoneのホーム画面に置く</h3>
 <ol>
@@ -69,12 +69,19 @@
 <li>共有ボタン →「ホーム画面に追加」を押す。次からは、そのアイコンから開きます。</li>
 <li>Safariで開いた画面と、ホーム画面のアプリは、別々の本棚になります。必ずホーム画面のアイコンから使ってください。</li>
 </ol>
+<h3>5. アプリに登録する（端末ごとに1回）</h3>
+<ol>
+<li>アプリの「設定」→「クライアントIDの設定」に貼り付けて「保存」を押す。iPhoneへは、クライアントIDを自分あてのメールなどで送ると写しやすくなります。パスワードではないので、メールで送っても問題ありません。</li>
+<li>「接続する」を押し、Googleの画面で許可する。求められるのは「このアプリで使用する特定の Google ドライブ ファイル」に触れる許可だけです。</li>
+</ol>
 
 <h2 id="trouble">困ったとき</h2>
 <h3>「ドライブに接続」と出る</h3>
 <p>安全のため、接続は約1時間で切れます。押すとすぐにつながり、未保存の章をまとめて保存します。切れている間に撮ったページも、端末の中に残っています。</p>
 <h3>Googleの画面に「redirect_uri_mismatch」と出る</h3>
 <p>「承認済みのリダイレクト URI」が、アプリのアドレスと1文字でも違うと出ます。設定画面からコピーし直して、貼り付けてください。</p>
+<h3>「Google Drive API が有効になっていません」と出る</h3>
+<p>クライアントIDを作ったのとは別のプロジェクトで有効にしていることがよくあります。画面のいちばん上のプロジェクト名をそろえて、もう一度「有効にする」を押してください。</p>
 <h3>枠がずれている</h3>
 <p>ページを押して「枠を直す」を選び、四隅の丸を動かしてください。</p>
 <h3>端末の空きが足りない</h3>
