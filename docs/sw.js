@@ -1,8 +1,8 @@
 // 圏外でも開けるように、アプリの部品を端末に置いておく係。本や写真のデータはここでは扱わない。
-const VERSION = '1.0.0-5';
+const VERSION = '1.0.0-6';
 const SHELL = `shell-${VERSION}`, OCR = 'ocr-tesseract-7.0.0';
 const FILES = ['./', 'guide.html', 'manifest.webmanifest', 'css/app.css', 'icons/icon-192.png', 'icons/apple-touch-icon.png',
-  ...['main', 'config', 'db', 'store', 'ui', 'log', 'screens', 'camera', 'editor', 'reader', 'aisheet', 'ai', 'pdf', 'glyphless', 'ocr', 'pipeline', 'imaging', 'image-worker', 'detect', 'enhance', 'hand', 'steady', 'geometry', 'drive', 'sync'].map((n) => `js/${n}.js`)];
+  ...['main', 'config', 'db', 'store', 'ui', 'log', 'screens', 'camera', 'editor', 'reader', 'aisheet', 'ai', 'pdf', 'glyphless', 'ocr', 'pipeline', 'imaging', 'image-worker', 'detect', 'material', 'enhance', 'hand', 'steady', 'geometry', 'drive', 'sync'].map((n) => `js/${n}.js`)];
 
 self.addEventListener('install', (e) => e.waitUntil(caches.open(SHELL).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' }))))));
 self.addEventListener('activate', (e) => e.waitUntil((async () => {
