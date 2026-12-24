@@ -41,7 +41,7 @@ export function drawPage(no, opt = {}) {
 }
 
 /**
- * @param o {seed, spread, color, W, H, bulge, tilt, noise, blur, desk:'wood'|'white'|'dark', flat}
+ * @param o {wave: 下の辺の波打ち（0.05ならページの高さの5%）, seed, spread, color, W, H, bulge, tilt, noise, blur, desk:'wood'|'white'|'dark', flat}
  * @returns {canvas, pages:[正解の四隅...], refs:[元のページ]}
  */
 export function photo(o = {}) {
@@ -50,6 +50,7 @@ export function photo(o = {}) {
   const tex = refs.map((r) => r.canvas.getContext('2d').getImageData(0, 0, r.canvas.width, r.canvas.height));
   const PH = 1.414, A = o.flat ? 0 : (o.bulge ?? 0.05 + R() * 0.07);
   const f = (x) => { const s = Math.min(1.05, Math.abs(x)); return A * (1 - Math.exp(-s / 0.13)) * (1 - 0.75 * s); };
+  const wave = o.wave ?? 0, bot = (x) => PH * (1 - wave * (0.5 + 0.5 * Math.sin(x * 5 + (o.seed ?? 1)))); // ページの下の辺の位置
   // 紙に沿った長さ（文字は紙の上で等間隔）
   const N = 400, arc = [0];
   for (let i = 1; i <= N; i++) arc.push(arc[i - 1] + Math.hypot(1 / N, f(i / N) - f((i - 1) / N)));
@@ -86,16 +87,17 @@ export function photo(o = {}) {
     X = C[0] + t * dx; Y = C[1] + t * dy;
     let r, gg, bb;
     const s = Math.abs(X);
-    if (s <= 1 && Y >= 0 && Y <= PH) {
+    const yb = s <= 1.025 ? bot(X) : PH;
+    if (s <= 1 && Y >= 0 && Y <= yb) {
       const T = tex[X < 0 ? 0 : 1];
       const u = X < 0 ? 1 - uOf(s) : uOf(s);
-      const tx = Math.min(T.width - 1.01, u * (T.width - 1)), ty = Math.min(T.height - 1.01, Y / PH * (T.height - 1));
+      const tx = Math.min(T.width - 1.01, u * (T.width - 1)), ty = Math.min(T.height - 1.01, Y / yb * (T.height - 1));
       const xi = tx | 0, yi = ty | 0, fu = tx - xi, fv = ty - yi, k = (yi * T.width + xi) * 4, w4 = T.width * 4, q = T.data;
       const mix = (c) => (q[k + c] * (1 - fu) + q[k + 4 + c] * fu) * (1 - fv) + (q[k + w4 + c] * (1 - fu) + q[k + w4 + 4 + c] * fu) * fv;
       const sl = (f(X + 0.005) - f(X - 0.005)) / 0.01;
       const shade = (1 - Math.max(-0.25, Math.min(0.3, sl * lx * 0.9))) * (1 - 0.5 * Math.exp(-s / 0.035));
       r = mix(0) * shade; gg = mix(1) * shade; bb = mix(2) * shade;
-    } else if (s <= 1.025 && Y >= 0.004 && Y <= PH + 0.012) {
+    } else if (s <= 1.025 && Y >= 0.004 && Y <= yb + 0.012) {
       const st = 175 + 25 * Math.sin(s * 2500); r = st; gg = st * 0.97; bb = st * 0.9;
     } else {
       const n = Math.sin(Y * 40 + Math.sin(X * 6) * 2) * 9 + Math.sin(Y * 170 + X * 9) * 5;
@@ -110,29 +112,32 @@ export function photo(o = {}) {
   const hands = o.hands ? drawHands(g, W, H, { spread, seed: o.seed ?? 1, kinds: o.hands, deep: o.deep ?? 0, big: o.big, tone: o.tone, warm, noise, at: (x, y) => { const p = proj([x, y, f(x) + 0.03]); return [p.x * W, p.y * H]; } }) : null;
   let out = cv;
   if (o.blur) { out = new OffscreenCanvas(W, H); const q = out.getContext('2d'); q.filter = `blur(${o.blur}px)`; q.drawImage(cv, 0, 0); }
-  const corner = (x, y) => proj([x, y, f(x)]);
+  const corner = (x, y) => proj([x, y ? bot(x) : 0, f(x)]);
   const left = [corner(-1, 0), corner(0, 0), corner(0, PH), corner(-1, PH)], right = [corner(0, 0), corner(1, 0), corner(1, PH), corner(0, PH)];
+  // ページの中の位置（0〜1）が、写真のどこに写っているか
+  const xAt = (want) => { let k = 0; while (k < N && arc[k + 1] / arc[N] < want) k++; return (k + (want * arc[N] - arc[k]) / Math.max(1e-9, arc[k + 1] - arc[k])) / N; };
+  const spot = (side, u, v) => { const x = side ? xAt(u) : -xAt(1 - u); return proj([x, v * bot(x), f(x)]); };
   // 仕上がりのページ座標（300x424）で、どこが手に隠れているか（1=隠れている）
   const hidden = [0, 1].map((side) => {
     const m = new Uint8Array(300 * 424);
     if (hands) for (let i = 0; i < 300; i++) {
       const want = side ? (i + 0.5) / 300 : 1 - (i + 0.5) / 300; let k = 0; while (k < N && arc[k + 1] / arc[N] < want) k++;
       const x = (side ? 1 : -1) * (k + (want * arc[N] - arc[k]) / Math.max(1e-9, arc[k + 1] - arc[k])) / N;
-      for (let j = 0; j < 424; j++) { const q = proj([x, (j + 0.5) / 424 * PH, f(x)]), xx = q.x * W | 0, yy = q.y * H | 0; if (xx >= 0 && yy >= 0 && xx < W && yy < H && hands[(yy * W + xx) * 4 + 3] > 8) m[j * 300 + i] = 1; }
+      for (let j = 0; j < 424; j++) { const q = proj([x, (j + 0.5) / 424 * bot(x), f(x)]), xx = q.x * W | 0, yy = q.y * H | 0; if (xx >= 0 && yy >= 0 && xx < W && yy < H && hands[(yy * W + xx) * 4 + 3] > 8) m[j * 300 + i] = 1; }
     }
     return m;
   });
-  return { hidden, canvas: out, left, right, outer: [left[0], right[1], right[2], left[3]], refs };
+  return { hidden, spot, canvas: out, left, right, outer: [left[0], right[1], right[2], left[3]], refs };
 }
 
 const TONES = [[238, 192, 164], [224, 172, 140], [203, 150, 118], [172, 122, 94], [122, 82, 62], [86, 57, 44]];
-/** 本を押さえる手を描く。kinds: 'L','R'（左右から親指）,'CL','CR','TL'（角を隠す）,'BL','BR'（下から）,'TC'（上から綴じ目）,'P'（ページをめくる手） */
+/** 本を押さえる手を描く。kinds: 'L','R'（左右から親指）,'CL','CR','TL'（角を隠す）,'BL','BR'（下から）,'TC'（上から綴じ目）,'P'（ページをめくる手）,'F'（左下から指3本） */
 function drawHands(g, W, H, o) {
   const R = rng(9000 + o.seed * 31), c = new OffscreenCanvas(W, H), q = c.getContext('2d');
   const PH = 1.414, tone = TONES[o.tone ?? (R() * 6 | 0)], li = 0.86 + R() * 0.16, col = (k, a = 1) => `rgba(${tone.map((v, i) => Math.min(255, v * li * k * o.warm[i]) | 0)},${a})`;
-  for (const k of o.kinds) {
+  for (const k of o.kinds.flatMap((k) => (k === 'F' ? ['F0', 'F1', 'F2'] : k))) {
     const x0 = o.spread ? -1 : 0, dp = 0.09 + R() * 0.07 + o.deep, j = R() - 0.5;
-    const [tip, dir] = { L: [[x0 + dp, 0.95 + j * 0.5], [-1, 0.35 + j * 0.4]], R: [[1 - dp, 0.95 + j * 0.5], [1, 0.35 + j * 0.4]], BL: [[-0.55 + j * 0.4, PH - dp], [-0.45 + j * 0.3, 1]], BR: [[0.55 + j * 0.4, PH - dp], [0.45 + j * 0.3, 1]], TC: [[j * 0.1 + 0.03, dp], [0.25 + j, -1]], P: [[0.45 + j * 0.3, 0.75 + j * 0.3], [0.9, 0.8]], CL: [[x0 + dp * 0.8, PH - dp * 0.8], [-1, 0.9 + j]], CR: [[1 - dp * 0.8, PH - dp * 0.8], [1, 0.9 + j]], TL: [[x0 + dp * 0.8, dp * 0.8], [-1, -0.8 + j]] }[k];
+    const [tip, dir] = { L: [[x0 + dp, 0.95 + j * 0.5], [-1, 0.35 + j * 0.4]], R: [[1 - dp, 0.95 + j * 0.5], [1, 0.35 + j * 0.4]], ...Object.fromEntries([0, 1, 2].map((i) => ['F' + i, [[-0.72 + i * 0.16, PH - dp * 0.9], [-0.35, 1]]])), BL: [[-0.55 + j * 0.4, PH - dp], [-0.45 + j * 0.3, 1]], BR: [[0.55 + j * 0.4, PH - dp], [0.45 + j * 0.3, 1]], TC: [[j * 0.1 + 0.03, dp], [0.25 + j, -1]], P: [[0.45 + j * 0.3, 0.75 + j * 0.3], [0.9, 0.8]], CL: [[x0 + dp * 0.8, PH - dp * 0.8], [-1, 0.9 + j]], CR: [[1 - dp * 0.8, PH - dp * 0.8], [1, 0.9 + j]], TL: [[x0 + dp * 0.8, dp * 0.8], [-1, -0.8 + j]] }[k];
     const n = Math.hypot(...dir), dx = dir[0] / n, dy = dir[1] / n, w = (0.062 + R() * 0.014) * (o.big ?? 1);
     const at = (d, s) => o.at(tip[0] + dx * d - dy * s, tip[1] + dy * d + dx * s);
     const curve = (pts) => { q.beginPath(); pts.forEach((p, i) => { const m = pts[(i + 1) % pts.length], e = [(p[0] + m[0]) / 2, (p[1] + m[1]) / 2]; if (!i) q.moveTo(...e); else q.quadraticCurveTo(...p, ...e); if (i === pts.length - 1) q.quadraticCurveTo(...pts[0], (pts[0][0] + pts[1][0]) / 2, (pts[0][1] + pts[1][1]) / 2); }); q.closePath(); };

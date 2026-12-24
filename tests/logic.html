@@ -7,11 +7,12 @@ import * as store from '../docs/js/store.js';
 import * as drive from '../docs/js/drive.js';
 import { syncNow, fetchChapter, resolveConflict, unsavedCount, saveAgain, trashRemote, chapterPdf } from '../docs/js/sync.js';
 import { kick, work } from '../docs/js/pipeline.js';
+import { refitPages } from '../docs/js/screens.js';
 import { splitPages, buildPrompt, TARGETS } from '../docs/js/ai.js';
 import { readOwnPdf, buildPdf } from '../docs/js/pdf.js';
 import { Steady } from '../docs/js/steady.js';
 import { samePage } from '../docs/js/detect.js';
-import { process as scan } from './run.js';
+import { process as scan, bottomError } from './run.js';
 import { pose, frame, printOf, HOLD } from './shake.js';
 const out = document.getElementById('out'), res = { ok: 0, ng: [] };
 const ok = (name, v, info = '') => { v ? res.ok++ : res.ng.push(`${name} ${info}`); const li = document.createElement('li'); li.textContent = `${v ? '合格' : '不合格'}：${name} ${v ? '' : info}`; if (!v) li.className = 'ng'; out.append(li); };
@@ -41,6 +42,13 @@ async function main() {
   await store.addPhoto(rc.id, await jpg(1), { spread: true }); kick();
   await until(async () => (await store.listPages(rc.id)).filter((p) => p.status === 'ready').length === 2);
   eq('右ページが先になる（縦書き）', (await store.listPages(rc.id)).map((p) => p.side), [1, 0]);
+  // 前に撮ったページの枠を、元の写真から付け直す
+  const was = await store.listPages(rc.id), wrong = [[0.1, 0.1], [0.4, 0.1], [0.4, 0.5], [0.1, 0.5]].map(([x, y]) => ({ x, y }));
+  await store.replaceRender(was[0].id, { blob: await store.getBlob(`o:${was[0].id}`), thumb: await store.getBlob(`t:${was[0].id}`), quad: wrong, useCurve: false, rot: 90 });
+  await store.deletePages(rc.id, [was[1].id]);
+  const fit = await refitPages([was[0].id]), fixed = await store.listPages(rc.id);
+  eq('枠の付け直し：消したページは戻らず、番号も向きも変わらない', [fit, fixed.map((p) => p.id), fixed[0].rot, fixed[0].w > fixed[0].h], [{ done: 1, miss: 0 }, [was[0].id], 90, true]);
+  ok('枠の付け直し：外れた枠が、正しい位置に戻る', fixed[0].quad.every((q, i) => Math.hypot(q.x - was[0].quad[i].x, q.y - was[0].quad[i].y) < 0.002) && fixed[0].useCurve);
   await store.addPhoto(rc.id, new Blob(['壊れた画像'], { type: 'image/jpeg' }), { spread: false }); kick();
   ok('壊れた画像は、止まらずにエラー表示になる', await until(async () => (await store.listPages(rc.id)).some((p) => p.status === 'error')));
 
@@ -171,6 +179,12 @@ async function main() {
   eq('字にかかった指を知らせる', (await scan(photo({ ...hold, seed: 11, hands: ['L', 'R'], deep: 0.1 }).canvas, true)).pages.map((p) => p.info.指), [2, 2]);
   eq('印刷された色の帯は消さない', (await scan(photo({ ...hold, tab: '#ee9a5a' }).canvas, true)).pages.map((p) => p.info.指), [0, 0]);
   eq('端まである肌色の写真は消さない', (await scan(photo({ ...hold, bleed: true }).canvas, true)).pages.map((p) => p.info.指), [0, 0]);
+
+  // ---- 本物の本に近い写真（下の辺が波打ち、指が何本もかかる） ----
+  for (const [name, o] of [['木の机・指3本', { seed: 21, hands: ['F'] }], ['黒い机・指3本と親指', { seed: 22, desk: 'dark', hands: ['F', 'BR'] }], ['白い机・両手', { seed: 23, desk: 'white', hands: ['BL', 'BR'] }], ['木の机・指なし', { seed: 24 }]]) {
+    const ph = photo({ ...hold, wave: 0.05, ...o }), r = await scan(ph.canvas, true), e = r.pages.length ? bottomError(ph, r.pages) : 99;
+    ok(`波打つ下の辺を正しくたどる（${name}）`, e < 5, `${e}%`); // 指の裏の見えない部分も含めた最大のずれ
+  }
 
   // ---- 自動撮影 ----
   const A = photo({ ...hold, no: 20, hands: ['L'] }).canvas, A2 = photo({ ...hold, no: 20, hands: ['BR'] }).canvas, B = photo({ ...hold, no: 40, hands: ['L'] }).canvas;
