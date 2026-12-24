@@ -1,5 +1,6 @@
 // 画像処理の担当（画面が固まらないように、裏側で動く）
-import { toPaperness, detectQuad, splitSpread, traceCurves, pageLook, pagePrint, samePage } from './detect.js';
+import { toPaperness, detectQuad, findBook, curvesOf, pageLook, pagePrint, samePage } from './detect.js';
+import { materials, halfMaterials } from './material.js';
 import { warpPage, enhance } from './enhance.js';
 import { findHand } from './hand.js';
 import { FULL, validQuad } from './geometry.js';
@@ -27,7 +28,7 @@ async function load(blob, key) {
   const [c, g] = canvas(w, h);
   g.drawImage(bmp, 0, 0, w, h);
   bmp.close();
-  const img = { full: g.getImageData(0, 0, w, h), small: shrink(c, w, h, 512), mid: shrink(c, w, h, 1000) };
+  const small = shrink(c, w, h, 512), img = { full: g.getImageData(0, 0, w, h), small, mid: shrink(c, w, h, 1000), mat: materials(small.rgba, small.w, small.h) };
   c.width = c.height = 1;
   cache = { key, img };
   return img;
@@ -45,16 +46,12 @@ function shrink(src, w, h, long) {
 
 const innerOf = (spread, side) => (spread ? (side ? 'left' : 'right') : null); // 見開きの左ページは右側が綴じ目
 
-const curvesOf = (m, quad) => {
-  const c = traceCurves(m.g, m.w, m.h, quad);
-  return c.top.ok || c.bottom.ok ? { top: c.top.off, bottom: c.bottom.off } : null;
-};
-
+/** ページごとの枠と反り。本が見つからなければ、写真全体を1つの枠にする */
 function findPages(img, spread) {
-  const d = detectQuad(img.small.g, img.small.w, img.small.h, spread);
-  const outer = d.quad || FULL;
-  if (!spread) return { quads: [outer], found: !!d.quad };
-  return { quads: splitSpread(img.mid.g, img.mid.w, img.mid.h, outer).quads, found: !!d.quad };
+  const d = findBook(img.small, img.mid, spread, img.mat);
+  if (d.quad) return { pages: d.pages, found: true };
+  const half = (a, b) => ({ quad: [{ x: a, y: 0 }, { x: b, y: 0 }, { x: b, y: 1 }, { x: a, y: 1 }], curves: null });
+  return { pages: spread ? [half(0, 0.5), half(0.5, 1)] : [{ quad: FULL, curves: null }], found: false };
 }
 
 async function encode(img, rot, quality) {
@@ -84,7 +81,7 @@ async function thumbOf(c) {
 async function render(img, quad, curves, o) {
   const page = warpPage(img.full, quad, curves, o.maxLong);
   const mode = o.mode || 'auto', wipe = o.wipe !== false; // wipe：写り込んだ指を消す
-  const info = enhance(page, mode, wipe && mode !== 'original' ? findHand(img.mid, quad, curves, o.inner) : null);
+  const info = enhance(page, mode, wipe && mode !== 'original' ? findHand(img.mid, quad, curves, o.inner, img.mat) : null);
   return { ...(await encode(page, o.rot || 0, o.q)), quad, curves, useCurve: !!curves, mode, wipe, rot: o.rot || 0, color: info.color, sharp: info.sharp, finger: info.finger };
 }
 
@@ -101,21 +98,21 @@ const ops = {
   },
   async process({ blob, spread, ...o }) {
     const img = await load(blob, null);
-    const { quads, found } = findPages(img, spread);
+    const { pages, found } = findPages(img, spread);
     const out = [];
-    for (const [side, q] of quads.entries()) out.push({ ...(await render(img, q, found ? curvesOf(img.mid, q) : null, { ...o, inner: innerOf(spread, side) })), found, side });
+    for (const [side, p] of pages.entries()) out.push({ ...(await render(img, p.quad, p.curves, { ...o, inner: innerOf(spread, side) })), found, side });
     cache = { key: null, img: null };
     return out;
   },
   async detect({ blob, key, spread, side }) {
     const img = await load(blob, key);
-    const { quads, found } = findPages(img, spread);
-    return { quad: quads[Math.min(side || 0, quads.length - 1)], found };
+    const { pages, found } = findPages(img, spread);
+    return { quad: pages[Math.min(side || 0, pages.length - 1)].quad, found };
   },
   async render({ blob, key, quad, useCurve, spread, side, ...o }) {
     if (!validQuad(quad)) throw new Error('枠の形が正しくありません');
     const img = await load(blob, key);
-    const r = await render(img, quad, useCurve ? curvesOf(img.mid, quad) : null, { ...o, inner: innerOf(spread, side) });
+    const r = await render(img, quad, useCurve ? curvesOf(img.mid, quad, img.mat) : null, { ...o, inner: innerOf(spread, side) });
     return { ...r, useCurve: !!useCurve };
   },
   /** 元の写真がないページを回すとき */
@@ -136,14 +133,14 @@ const ops = {
   },
   /** 撮影中の映像から、ページの枠と、枠の中の見た目の要約を調べる */
   live({ rgba, w, h, spread }) {
-    const paper = toPaperness(new Uint8ClampedArray(rgba), w, h), d = detectQuad(paper, w, h, spread);
+    const px = new Uint8ClampedArray(rgba), paper = toPaperness(px, w, h), d = detectQuad(paper, w, h, spread, halfMaterials(px, w, h));
     return { ...d, look: d.quad ? pageLook(paper, w, h, d.quad, spread) : null };
   },
   /** 直前に撮ったページと同じかを確かめる。keep なら、これを「直前に撮ったページ」として覚える */
   print({ rgba, w, h, spread, keep }) {
     const [c, g] = canvas(w, h);
     g.putImageData(new ImageData(new Uint8ClampedArray(rgba), w, h), 0, 0);
-    const s = shrink(c, w, h, 512), d = detectQuad(s.g, s.w, s.h, spread);
+    const s = shrink(c, w, h, 512), d = detectQuad(s.g, s.w, s.h, spread, halfMaterials(s.rgba, s.w, s.h));
     const now = d.quad && pagePrint(toPaperness(new Uint8ClampedArray(rgba), w, h), w, h, d.quad, spread), same = samePage(lastPrint, now);
     if (keep) lastPrint = now;
     return { same, found: !!d.quad };

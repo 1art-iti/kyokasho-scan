@@ -1,18 +1,20 @@
 // 本を押さえている指を見つける。写真の外側からページの中まで「肌の色が途切れずに続いている所」だけを指とみなすので、
 // ページに印刷された肌色の絵や、端に刷られた色の帯（ツメ見出し）は消さない。
 import { homography, project, UNIT } from './geometry.js';
+import { OTHER, SKIN } from './material.js';
 
 const PW = 200, PH = 280, MX = 18, MY = 24; // ページの中を 200×280 に区切り、まわりに約9%の余白をつけて調べる
 const W = PW + 2 * MX, H = PH + 2 * MY, N = W * H;
 
 /**
  * @param m {rgba,w,h} 縮小した写真  @param quad 四隅（0〜1）  @param curves 反り  @param inner 綴じ目のある側 'left' | 'right' | null
+ * @param mat 紙・机・手の見分け（materials の結果）。指の影になった所や、浅くかかった指先も見つけられる
  * @returns {mask, w, h} ページ座標のマス目（1=指）。指がなければ null
  */
-export function findHand(m, quad, curves, inner = null) {
+export function findHand(m, quad, curves, inner = null, mat = null) {
   const M = homography(UNIT, quad.map((p) => ({ x: p.x * m.w, y: p.y * m.h })));
   if (!M) return null;
-  const R = new Float32Array(N), G = new Float32Array(N), B = new Float32Array(N), seen = new Uint8Array(N);
+  const R = new Float32Array(N), G = new Float32Array(N), B = new Float32Array(N), seen = new Uint8Array(N), kind = new Uint8Array(N);
   const off = (c, u) => { if (!c) return 0; const t = Math.max(0, Math.min(1, u)) * (c.length - 1), k = Math.min(c.length - 2, t | 0); return c[k] + (c[k + 1] - c[k]) * (t - k); };
   for (let i = 0; i < W; i++) {
     const u = (i - MX + 0.5) / PW, t = off(curves?.top, u), b = off(curves?.bottom, u);
@@ -22,6 +24,7 @@ export function findHand(m, quad, curves, inner = null) {
       const x = p.x | 0, y = p.y | 0, fx = p.x - x, fy = p.y - y, a = (y * m.w + x) * 4, c = a + m.w * 4, d = m.rgba;
       const mix = (k) => (d[a + k] * (1 - fx) + d[a + 4 + k] * fx) * (1 - fy) + (d[c + k] * (1 - fx) + d[c + 4 + k] * fx) * fy;
       R[o] = mix(0); G[o] = mix(1); B[o] = mix(2); seen[o] = 1;
+      if (mat) kind[o] = mat.k[Math.min(mat.h - 1, p.y * mat.h / m.h | 0) * mat.w + Math.min(mat.w - 1, p.x * mat.w / m.w | 0)];
     }
   }
   // 紙の色を基準にして、照明の色かぶりを打ち消す
@@ -35,6 +38,7 @@ export function findHand(m, quad, curves, inner = null) {
   const skin = new Uint8Array(N);
   for (let o = 0; o < N; o++) {
     if (!seen[o]) continue;
+    if (kind[o] === SKIN) skin[o] = 1;
     const r = R[o] /= tr, g = G[o], b = B[o] /= tb, df = r - b;
     if (r < paper * 0.13 || g > r || df < r * 0.13 || df > r * 0.78) continue;
     const hue = (r - g) / df;
@@ -55,7 +59,7 @@ export function findHand(m, quad, curves, inner = null) {
   const flood = (start) => {
     const got = new Uint8Array(N), q = [...start];
     for (const o of q) got[o] = 1;
-    const go = (a, b) => { if (skin[b] && !got[b] && step(a, b)) { got[b] = 1; q.push(b); } };
+    const go = (a, b) => { if (skin[b] && !got[b] && ((kind[a] === SKIN && kind[b] === SKIN) || step(a, b))) { got[b] = 1; q.push(b); } };
     while (q.length) {
       const o = q.pop(), i = o % W, j = o / W | 0;
       if (i > 0) go(o, o - 1);
@@ -73,22 +77,36 @@ export function findHand(m, quad, curves, inner = null) {
   const near = new Uint8Array(PW * PH), mask = new Uint8Array(PW * PH);
   const cut = (all) => { const m = new Uint8Array(PW * PH); for (let j = 0; j < PH; j++) for (let i = 0; i < PW; i++) m[j * PW + i] = all[(j + MY) * W + i + MX]; return m; };
   near.set(cut(skin));
+  const hand = cut(kind.map((v) => (v === SKIN ? 1 : 0))), gap = cut(kind.map((v, i) => (v === OTHER || skin[i] ? 1 : 0)));
   for (const [start, strict] of [[far, false], [edge, true]]) {
     if (!start.length) continue;
     // ページの中だけを取り出し、爪や指の縁（色や明るさが急に変わる所）を足す
     let m = cut(flood(start));
     if (!m.includes(1)) continue;
     for (let k = 0; k < 16; k++) m = grow(m, near);
+    for (let k = 0; k < 7; k++) m = grow(m, gap); // 指のすき間に見えている机も、いっしょに消す
     m = shrinkOnce(shrinkOnce(shrinkOnce(grow(grow(grow(m))))));
     fillHoles(m);
-    for (const { list } of parts(m, 1)) if (likeFinger(list, inner, strict)) for (const k of list) mask[k] = 1;
+    for (const { list } of parts(m, 1)) if (likeFinger(list, inner, strict, hand)) for (const k of list) mask[k] = 1;
+  }
+  // 指とつながった「紙でない所」や、すぐ隣に並んだ指が残っていれば、ひとまとまりごと消す（ページに刷られた大きな絵や帯は、指より広いので残る）
+  if (mat && mask.includes(1)) {
+    let around = mask, wide = null;
+    for (let k = 0; k < 30; k++) { around = grow(around); if (k === 9) wide = around; }
+    [around, wide] = [wide, around]; // around：すぐ隣 / wide：指1〜2本ぶん離れた所まで
+    // 1回目は「紙でない所」、2回目は肌色に見える所（爪や、明るく光った指の腹）も合わせて調べる
+    for (const [all, most, some] of [[kind.map((v) => (v ? 1 : 0)), 0.12, 0.4], [kind.map((v, i) => (v || skin[i] ? 1 : 0)), 0.06, 0.15]]) for (const { list, edge } of parts(cut(all), 1)) {
+      const n = (m) => list.reduce((s, k) => s + m[k], 0);
+      if (list.length < PW * PH * most && (n(mask) > list.length * 0.15 || (edge && ((n(hand) > list.length * some && n(around) > list.length * 0.1) || (n(hand) > list.length * 0.7 && n(wide) > list.length * 0.5))))) for (const k of list) mask[k] = 1;
+    }
+    fillHoles(mask);
   }
   const out = grow(grow(mask)), n = out.reduce((a, b) => a + b, 0);
   return n < 60 || n > PW * PH * 0.45 ? null : { mask: out, w: PW, h: PH };
 }
 
 /** 机が細く写り込んだ筋や、印刷された四角い帯を除く */
-function likeFinger(list, inner, strict) {
+function likeFinger(list, inner, strict, hand) {
   if (list.length < 40) return false;
   // どの辺から、どれだけ奥まで入っているか
   const sides = [[(i) => i, 0, inner !== 'left'], [(i) => PW - 1 - i, 0, inner !== 'right'], [(i, j) => j, 1, true], [(i, j) => PH - 1 - j, 1, true]].filter((s) => s[2]);
@@ -99,6 +117,7 @@ function likeFinger(list, inner, strict) {
     if (row.touch && (!best || row.touch > best.touch)) best = { touch: row.touch, row, depth: Math.max(...row.keys()) + 1, along };
   }
   if (!best) return false;
+  if (best.depth < 7 && list.reduce((n, k) => n + hand[k], 0) > list.length * 0.4) return true; // 色で手とわかっているなら、何本か並んだ浅い指先でもよい
   if (best.depth < 7) return best.depth >= 3 && best.touch <= 30; // 浅いときは、指1本ぶんの幅まで
   if (!strict) return true;
   const at = (f) => best.row.get(Math.min(best.depth - 1, Math.round(best.depth * f))) || 0;

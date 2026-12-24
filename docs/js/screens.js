@@ -333,6 +333,7 @@ export async function chapterScreen(root, id) {
   async function chapterMenu(ch, pages) {
     await menu(ch.title, [
       ['edit', '名前・開始ページを変える', () => renameChapter(ch)],
+      !ch.remoteOnly && pages.some((p) => p.srcId && p.status === 'ready') && ['crop', '枠をまとめて付け直す（撮り直し不要）', () => refitAll(ch, pages)],
       !ch.remoteOnly && ch.pageCount > 0 && ['cloudUp', '今すぐドライブに保存', syncIfPossible],
       !ch.remoteOnly && pages.some((p) => p.status === 'ready') && ['share', 'PDFを書き出す', () => openAi({ bookId: book.id, chapterId: id, plain: true })],
       !ch.remoteOnly && ch.drive && !ch.dirty && ['cloud', '端末から消して空きを作る（ドライブには残す）', async () => { await store.deleteChapter(id, true); toast('端末から消しました。ドライブからいつでも取り込めます'); }],
@@ -380,6 +381,29 @@ export async function rotatePages(ids, deg = 90) {
     else await store.replaceRender(pid, { ...(await desk.call('rotate', { blob: await store.getBlob(`o:${pid}`), rot: deg, q: 0.88 })), rot: 0 });
   }
   kick();
+}
+
+/** 端末に残っている元の写真から、枠・反り・指消しをやり直す。新しいものができるまで、前のページは残しておく */
+async function refitAll(ch, pages) {
+  const list = pages.filter((p) => p.srcId && p.status === 'ready'), rest = pages.length - list.length;
+  if (!(await ask('枠をまとめて付け直しますか？', [`「${ch.title}」の${list.length}ページを、元の写真からもう一度切り取ります。撮り直しはいりません。`, '手で直した枠があれば、それも自動の枠に変わります。', rest > 0 && `ほかの${rest}ページは、元の写真がこの端末にないため、そのまま残ります。`].filter(Boolean), '付け直す'))) return;
+  await sheet('枠を付け直しています', (close) => {
+    const pg = h('progress', { max: list.length, value: 0 }), say = h('p', { class: 'sub' }, '閉じても、アプリを開いている間は続きます。');
+    refitPages(list.map((p) => p.id), (n) => { pg.value = n; }).then(({ done, miss }) => { close(); toast(miss ? `${done}ページを付け直しました。${miss}ページは枠が見つからず、前のままです` : `${done}ページの枠を付け直しました`, { kind: done ? 'good' : 'bad' }); }, (e) => { note('refit', e); close(); toast('途中で止まりました。もう一度試してください', { kind: 'bad' }); });
+    return [pg, say];
+  });
+}
+export async function refitPages(ids, onStep = () => {}) {
+  const set = store.QUALITY[(await store.getSettings()).quality];
+  let done = 0, miss = 0;
+  for (const [i, pid] of ids.entries()) {
+    const p = await store.getPage(pid), src = p?.status === 'ready' && p.srcId && await store.getBlob(`s:${p.srcId}`);
+    const at = src && { blob: src, key: p.srcId, spread: p.spread, side: p.side }, r = at && await desk.call('detect', at);
+    if (r?.found) { await store.replaceRender(pid, { ...(await desk.call('render', { ...at, quad: r.quad, useCurve: true, mode: p.mode, wipe: true, rot: p.rot, ...set })), found: true }); done++; } else miss++;
+    onStep(i + 1);
+  }
+  kick();
+  return { done, miss };
 }
 
 // ---- 検索 ----
