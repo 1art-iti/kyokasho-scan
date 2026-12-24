@@ -4,7 +4,7 @@ import * as store from './store.js';
 import { desk } from './imaging.js';
 import { kick } from './pipeline.js';
 import { isConvex, FULL } from './geometry.js';
-import { go } from './screens.js';
+import { go, removePage } from './screens.js';
 
 export async function editorScreen(root, pageId) {
   const p = await store.getPage(pageId);
@@ -24,8 +24,14 @@ export async function editorScreen(root, pageId) {
   const move = (d) => { const n = list[at + d]; if (n) go(`#/e/${n.id}`); };
   const saveBtn = btn('保存', save, { kind: 'primary' });
   const title = `${c.startNo > 0 ? 'p.' : ''}${store.pageNo(c, at)}`;
-  add(root, [h('header', { class: 'bar' }, iconBtn('back', '戻る', leave), h('h1', null, title), h('div', { class: 'bar-right' }, iconBtn('up', '前のページ', () => move(-1), { disabled: at <= 0, class: 'ibtn turn-l' }), iconBtn('down', '次のページ', () => move(1), { disabled: at >= list.length - 1, class: 'ibtn turn-l' }), saveBtn)), stage, tools]);
+  add(root, [h('header', { class: 'bar' }, iconBtn('back', '戻る', leave), h('h1', null, title), h('div', { class: 'bar-right' }, iconBtn('trash', 'このページを消す', remove), iconBtn('up', '前のページ', () => move(-1), { disabled: at <= 0, class: 'ibtn turn-l' }), iconBtn('down', '次のページ', () => move(1), { disabled: at >= list.length - 1, class: 'ibtn turn-l' }), saveBtn)), stage, tools]);
 
+  /** 消したら次のページへ進む。めくりながら、要らないページだけ消していける */
+  async function remove() {
+    if (!(await removePage(pageId, { show: false, onback: () => { if (location.hash.startsWith('#/e/')) go(`#/e/${pageId}`); } }))) return;
+    const left = new Set((await store.listPages(p.chapterId)).map((x) => x.id)), next = [...list.slice(at + 1), ...list.slice(0, at).reverse()].find((x) => left.has(x.id));
+    location.replace(next ? `#/e/${next.id}` : `#/c/${p.chapterId}`);
+  }
   async function leave() {
     if (dirty) {
       const r = await sheet('変更を保存しますか？', (close) => h('div', { class: 'row end' }, btn('保存しない', () => close('no')), btn('保存する', () => close('yes'), { kind: 'primary' })));

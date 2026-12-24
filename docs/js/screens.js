@@ -1,5 +1,5 @@
 // 本棚・本・章・検索・設定の画面
-import { h, add, fill, icon, btn, iconBtn, toast, sheet, ask, field, segmented, toggle, pic, size, watch, guard, copyText } from './ui.js';
+import { h, add, fill, icon, btn, iconBtn, toast, sheet, ask, field, segmented, toggle, pic, blobUrl, size, watch, guard, copyText } from './ui.js';
 import * as store from './store.js';
 import * as drive from './drive.js';
 import { sync, syncNow, needsSave, fetchChapter, resolveConflict, saveAgain, trashRemote, unsavedCount, importPdf } from './sync.js';
@@ -254,9 +254,11 @@ export async function chapterScreen(root, id) {
       const key = `${p.rev}|${p.status}`;
       let n = nodes.get(p.id);
       if (!n || n.dataset.key !== key) { const m = pageTile(p, key); n?.replaceWith(m); nodes.set(p.id, m); n = m; }
-      n.querySelector('.no').textContent = c.startNo > 0 ? `p.${store.pageNo(c, i)}` : String(i + 1);
+      const no = c.startNo > 0 ? `p.${store.pageNo(c, i)}` : String(i + 1), open = n.querySelector('.open');
+      n.querySelector('.no').textContent = no;
+      n.querySelector('.del').setAttribute('aria-label', `${no}を消す`);
       n.classList.toggle('on', chosen.has(p.id));
-      n.setAttribute('aria-pressed', picking ? String(chosen.has(p.id)) : 'false');
+      picking ? open.setAttribute('aria-pressed', String(chosen.has(p.id))) : open.removeAttribute('aria-pressed');
       if (grid.children[i] !== n) grid.insertBefore(n, grid.children[i] || null);
     });
     for (const [k, n] of nodes) if (!seen.has(k)) { n.remove(); nodes.delete(k); chosen.delete(k); }
@@ -270,9 +272,10 @@ export async function chapterScreen(root, id) {
   function stopPicking() { picking = moving = false; chosen.clear(); draw(); }
 
   function pageTile(p, key) {
-    const el = h('button', { type: 'button', class: `page ${p.status}`, onclick: guard(() => tap(p.id)) },
+    const el = h('div', { class: `page ${p.status}` }, h('button', { type: 'button', class: 'open', onclick: guard(() => tap(p.id)) },
       p.status === 'ready' ? pic(`t:${p.id}`, p.rev, '') : h('span', { class: 'ph' }, p.status === 'new' ? [h('span', { class: 'spin' }), '整えています'] : [icon('warn'), 'うまく加工できませんでした']),
-      p.status === 'ready' && (p.sharp < 0.5 || p.finger === 2) && h('span', { class: 'tag' }, p.sharp < 0.5 ? 'ぼけ？' : '指で隠れた？'), h('span', { class: 'tick' }, icon('check', 18)), h('span', { class: 'no' }));
+      p.status === 'ready' && (p.sharp < 0.5 || p.finger === 2) && h('span', { class: 'tag' }, p.sharp < 0.5 ? 'ぼけ？' : '指で隠れた？'), h('span', { class: 'tick' }, icon('check', 18)), h('span', { class: 'no' })),
+      h('button', { type: 'button', class: 'del', title: 'このページを消す', onclick: guard(() => removePage(p.id)) }, icon('trash', 16)));
     el.dataset.key = key;
     el.addEventListener('contextmenu', (e) => { e.preventDefault(); if (!picking) { picking = true; chosen.add(p.id); draw(); } });
     return el;
@@ -283,9 +286,9 @@ export async function chapterScreen(root, id) {
     if (moving) { if (chosen.has(pid)) return; await store.movePages([...chosen], id, pid); toast('移動しました'); return stopPicking(); }
     if (picking) { chosen.has(pid) ? chosen.delete(pid) : chosen.add(pid); return draw(); }
     if (p.status === 'error') {
-      const r = await sheet('このページをどうしますか？', (close) => [h('p', null, p.error || ''), h('div', { class: 'col' }, btn('もう一度加工する', () => close('retry'), { kind: 'primary' }), btn('ページを消す', () => close('del'), { kind: 'danger' }))]);
+      const r = await sheet('このページをどうしますか？', (close) => [h('p', null, p.error || ''), h('div', { class: 'col' }, btn('もう一度加工する', () => close('retry'), { kind: 'primary' }), btn('消す', () => close('del'), { kind: 'danger' }))]);
       if (r === 'retry') { await store.retryPage(pid); kick(); }
-      if (r === 'del') await store.deletePages(id, [pid]);
+      if (r === 'del') await dropWithUndo(id, [pid]);
       return;
     }
     if (p.status === 'ready') go(`#/e/${pid}`);
@@ -295,14 +298,13 @@ export async function chapterScreen(root, id) {
     if (moving) return [h('span', { class: 'grow' }, 'タップしたページの前に入ります'), btn('最後へ', async () => { await store.movePages(ids, id, null); stopPicking(); }), btn('やめる', () => { moving = false; draw(); })];
     return [
       btn(ids.length === pages.length ? '選択を外す' : 'すべて選ぶ', () => { ids.length === pages.length ? chosen.clear() : pages.forEach((p) => chosen.add(p.id)); draw(); }),
+      btn('消す', async () => {
+        await dropWithUndo(id, ids);
+        stopPicking();
+      }, { ic: 'trash', kind: 'danger', disabled: none }),
       btn('回す', async () => { await rotatePages(ids); }, { ic: 'rotate', disabled: none }),
       btn('移動', () => moveMenu(ids), { ic: 'move', disabled: none }),
       btn('ここから新しい章', () => splitHere(ids[0], pages), { ic: 'split', disabled: ids.length !== 1 || pages[0]?.id === ids[0] }),
-      btn('消す', async () => {
-        const saved = await store.deletePages(id, ids);
-        stopPicking();
-        toast(`${ids.length}ページを消しました`, { action: '元に戻す', onaction: () => store.restorePages(saved) });
-      }, { ic: 'trash', kind: 'danger', disabled: none }),
     ];
   }
   async function moveMenu(ids) {
@@ -368,6 +370,30 @@ async function renameChapter(c) {
   const title = h('input', { type: 'text', maxlength: 100, value: c.title }), start = h('input', { type: 'number', inputmode: 'numeric', min: 1, max: 9999, value: c.startNo || '', placeholder: '例：12' });
   await sheet('章の設定', (close) => h('form', { onsubmit: (e) => { e.preventDefault(); guard(async () => { await store.updateChapter(c.id, { title: title.value.trim() || c.title, startNo: clampNo(start.value) }); close(); })(); } },
     field('章の名前', title), field('最初のページの番号', start, '教科書に印刷されている番号です。空にすると1から数えます。'), h('div', { class: 'row end' }, h('button', { class: 'btn primary', type: 'submit' }, '保存'))));
+}
+
+/** ページを消して、しばらくの間「元に戻す」を出す。後ろのページの番号は自動で詰まる */
+async function dropWithUndo(chapterId, ids, onback) {
+  const saved = await store.deletePages(chapterId, ids);
+  toast(`${saved.length}ページを消しました`, { action: '元に戻す', onaction: async () => { await store.restorePages(saved); kick(); onback?.(); } });
+}
+/** 1ページだけ消す。自動撮影で混ざった要らない画像などを、大きく見て確かめてから消せる。消したら true */
+export async function removePage(pid, { show = true, onback } = {}) {
+  const p = await store.getPage(pid);
+  if (!p) return false;
+  const c = await store.getChapter(p.chapterId), list = await store.listPages(p.chapterId), at = list.findIndex((x) => x.id === pid);
+  const mates = () => store.listPages(p.chapterId).then((l) => l.filter((x) => x.id === pid || (p.srcId && x.srcId === p.srcId)).map((x) => x.id));
+  const ready = p.status === 'ready', two = ready && (await mates()).length === 2;
+  const r = await sheet(`${c.startNo > 0 ? `p.${store.pageNo(c, at)}` : `${at + 1}ページ目`}を消しますか？`, (close) => {
+    const im = show && h('img', { class: 'peek', alt: '消すページ' });
+    if (im) blobUrl(ready ? `o:${pid}` : `s:${p.srcId}`, p.rev).then((u) => { if (u) im.src = u; });
+    return [im, two && h('p', { class: 'sub' }, '見開きで撮った写真です。左右をまとめて消すこともできます。'),
+      h('div', { class: 'col' }, btn('このページを消す', () => close('one'), { kind: 'danger', ic: 'trash' }), two && btn('左右2ページとも消す', () => close('both'), { kind: 'danger', ic: 'trash' }), btn('やめる', () => close(null)))];
+  });
+  if (!r) return false;
+  // 加工の途中だった見開きは、確かめている間に2ページに分かれることがある。写真ごと消す
+  await dropWithUndo(p.chapterId, r === 'both' || !ready ? await mates() : [pid], onback);
+  return true;
 }
 
 export async function rotatePages(ids, deg = 90) {
