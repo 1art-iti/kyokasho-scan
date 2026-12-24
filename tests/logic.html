@@ -7,7 +7,7 @@ import * as store from '../docs/js/store.js';
 import * as drive from '../docs/js/drive.js';
 import { syncNow, fetchChapter, resolveConflict, unsavedCount, saveAgain, trashRemote, chapterPdf } from '../docs/js/sync.js';
 import { kick, work } from '../docs/js/pipeline.js';
-import { refitPages } from '../docs/js/screens.js';
+import { refitPages, removePage, chapterScreen } from '../docs/js/screens.js';
 import { splitPages, buildPrompt, TARGETS } from '../docs/js/ai.js';
 import { readOwnPdf, buildPdf } from '../docs/js/pdf.js';
 import { Steady } from '../docs/js/steady.js';
@@ -64,6 +64,31 @@ async function main() {
   ok('「元に戻す」で写真も戻る', !!(await store.getBlob(`s:${P[0].srcId}`)) && !!(await store.getBlob(`o:${a[0]}`)));
   await store.deletePages(c1.id, [a[1]]);
   ok('片側だけ消したときは元の写真を残す', !!(await store.getBlob(`s:${P[0].srcId}`)));
+  // 1ページずつ消すボタン：実際の画面のボタンを押して確かめる
+  {
+    const d = await store.addChapter(b.id, '消す試し'), box = document.body.appendChild(document.createElement('div'));
+    for (const [s, spread] of [[1, true], [2, false], [3, true]]) await store.addPhoto(d.id, await jpg(s), { spread });
+    kick(); await until(async () => { const l = await store.listPages(d.id); return l.length === 5 && l.every((p) => p.status === 'ready'); });
+    const all = await ids(d.id), L = await store.listPages(d.id), dlg = () => document.querySelector('dialog[open]');
+    const press = async (t) => { await until(() => dlg()); const n = [...dlg().querySelectorAll('.btn')]; const x = n.find((e) => e.textContent === t); x?.click(); return n.map((e) => e.textContent); };
+    const undo = () => [...document.querySelectorAll('.toast button')].at(-1).click(), count = (n) => until(async () => (await ids(d.id)).length === n, 5000);
+    await chapterScreen(box, d.id);
+    const del = (i) => box.querySelectorAll('.page .del')[i].click();
+    del(2); eq('1ページで撮った写真は、そのページだけを消す', await press('やめる'), ['このページを消す', 'やめる']);
+    await until(() => !dlg()); eq('「やめる」なら何も消えない', await ids(d.id), all);
+    del(2); await press('このページを消す'); await count(4); eq('ゴミ箱で選んだ1ページだけが消える', await ids(d.id), all.filter((_, i) => i !== 2));
+    ok('消したページは画面からもなくなる', await until(() => box.querySelectorAll('.page').length === 4, 3000));
+    undo(); await count(5); eq('「元に戻す」で同じ場所に戻る', await ids(d.id), all);
+    await until(() => box.querySelectorAll('.page').length === 5, 3000);
+    del(1); eq('見開きは、まとめて消すこともできる', await press('左右2ページとも消す'), ['このページを消す', '左右2ページとも消す', 'やめる']);
+    await count(3); eq('同じ写真の2ページだけが消える', await ids(d.id), all.slice(2)); ok('元の写真も残さない', !(await store.getBlob(`s:${L[0].srcId}`)));
+    undo(); await count(5); eq('まとめて消しても元に戻せる', [await ids(d.id), !!(await store.getBlob(`s:${L[0].srcId}`))], [all, true]);
+    // 加工の途中で消しても、あとから復活しない
+    await store.addPhoto(d.id, await jpg(1), { spread: true }); const fresh = (await ids(d.id)).at(-1);
+    const gone = removePage(fresh); kick(); await until(async () => (await store.listPages(d.id)).every((p) => p.status === 'ready')); await press('このページを消す'); await gone; await wait(300);
+    eq('加工の途中で消した見開きは、2ページとも残らない', await ids(d.id), all);
+    box.remove(); await store.deleteChapter(d.id, false); document.querySelectorAll('.toast').forEach((t) => t.remove());
+  }
   const c2 = await store.splitChapter(c1.id, a[3], '第2章');
   eq('章を分ける（前半）', await ids(c1.id), [a[0], a[2]]);
   eq('章を分ける（後半）', await ids(c2.id), [a[3], a[4], a[5]]);
